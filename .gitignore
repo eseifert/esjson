@@ -1,0 +1,31 @@
+# Rust
+/target/
+/fuzz/target/
+/fuzz/corpus/
+/fuzz/artifacts/
+/fuzz/coverage/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+/build/
+/dist/
+/.venv*/
+.pytest_cache/
+.hypothesis/
+/python/esjson/*.so
+/python/esjson/*.dylib
+/python/esjson/*.dll
+
+# Benchmarks / caches
+/bench/data/
+/bench/results/*.json
+/.cache/
+perf.data*
+
+# Editors / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
