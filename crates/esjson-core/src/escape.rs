@@ -70,6 +70,25 @@ static NEEDS_ESCAPE: [bool; 256] = {
     t
 };
 
+/// The most bytes [`write_str`] appends for `len` input bytes, including
+/// fixed-size windows it writes before truncating: six per byte (control
+/// characters become `\u00XX`), quotes and the short-string window.
+/// Callers that must not abort on allocation failure reserve this much
+/// fallibly first; saturates instead of overflowing.
+pub const fn max_str_len(len: usize) -> usize {
+    len.saturating_mul(6).saturating_add(34)
+}
+
+/// The most bytes [`write_units`] appends for `len` code units, including
+/// its working space: twelve per unit (a surrogate pair as two `\uXXXX`
+/// escapes), quotes and slack.
+pub const fn max_units_len(len: usize) -> usize {
+    len.saturating_mul(12).saturating_add(6)
+}
+
+/// The most bytes [`write_short_key`] appends (its window).
+pub const MAX_SHORT_KEY_LEN: usize = 40;
+
 /// Appends `s` (UTF-8, or WTF-8 with surrogates) as a quoted JSON string.
 ///
 /// With `ascii_only` every non-ASCII character is written as `\uXXXX`
@@ -171,8 +190,8 @@ pub fn write_short_key(out: &mut Vec<u8>, seps: &ShortSeps, first: bool, s: &[u8
         return false;
     }
     let base = out.len();
-    out.extend_from_slice(&[b'"'; 40]);
-    let w = &mut out[base..base + 40];
+    out.extend_from_slice(&[b'"'; MAX_SHORT_KEY_LEN]);
+    let w = &mut out[base..base + MAX_SHORT_KEY_LEN];
     // Item separator (two bytes written, `p` of them kept), opening quote,
     // key; the closing quote is the pre-filled byte after the key.
     let p = if first {
@@ -390,6 +409,57 @@ mod tests {
         }
         assert!(ShortSeps::new(b"", b":").is_none());
         assert!(ShortSeps::new(b",", b" : ").is_none());
+    }
+
+    /// Runs `write` on a buffer that already holds `max` spare bytes and
+    /// checks that it never had to grow (the bound covers every window).
+    fn within(max: usize, write: impl FnOnce(&mut Vec<u8>)) {
+        let mut out = Vec::with_capacity(3 + max);
+        out.extend_from_slice(b"[1,");
+        let cap = out.capacity();
+        write(&mut out);
+        assert_eq!(out.capacity(), cap, "grew beyond the bound {max}");
+    }
+
+    #[test]
+    fn writes_stay_within_their_bounds() {
+        let samples = [
+            "",
+            "a",
+            "abc",
+            "\u{0}\u{1f}\"\\",
+            &"\u{1}".repeat(40),
+            &"x".repeat(32),
+            &"y".repeat(33),
+            "\u{7f}\u{e9}",
+            &"\u{1F600}".repeat(20),
+            &"\u{20ac}".repeat(50),
+            &"\u{1}\u{1F600}".repeat(30),
+        ];
+        for s in samples {
+            let units: Vec<u32> = s.chars().map(|c| c as u32).collect();
+            let wide: Vec<u16> = s.encode_utf16().collect();
+            for ascii in [true, false] {
+                within(max_str_len(s.len()), |o| write_str(o, s.as_bytes(), ascii));
+                within(max_units_len(units.len()), |o| {
+                    write_units(o, &units, ascii);
+                });
+                within(max_units_len(wide.len()), |o| {
+                    write_units(o, &wide, ascii);
+                });
+                if let Some(seps) = ShortSeps::new(b", ", b": ") {
+                    within(MAX_SHORT_KEY_LEN, |o| {
+                        write_short_key(o, &seps, false, s.as_bytes(), ascii);
+                    });
+                }
+            }
+            let latin1: Vec<u8> = s.chars().filter(|&c| (c as u32) < 0x100).map(|c| c as u8).collect();
+            for ascii in [true, false] {
+                within(max_units_len(latin1.len()), |o| {
+                    write_units(o, &latin1, ascii);
+                });
+            }
+        }
     }
 
     #[test]

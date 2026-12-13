@@ -8,6 +8,11 @@ use crate::pow10::{POW10_128, POW10_MAX, POW10_MIN};
 
 const _: () = assert!(POW10_128.len() as i32 == POW10_MAX - POW10_MIN + 1);
 
+/// The most bytes [`write_i64`], [`write_u64`] and [`write_f64_repr`]
+/// append, including the fixed-size windows they write before truncating
+/// (`write_f64_repr`: a sign and a 40-byte window).
+pub const MAX_NUMBER_LEN: usize = 41;
+
 /// Appends the decimal representation of `v`.
 #[inline]
 pub fn write_i64(out: &mut Vec<u8>, v: i64) {
@@ -536,6 +541,24 @@ mod tests {
         write_f64_repr(&mut a, v);
         repr_via_ryu(&mut b, v);
         assert_eq!(String::from_utf8(a).unwrap(), String::from_utf8(b).unwrap(), "{:#x}", v.to_bits());
+    }
+
+    #[test]
+    fn numbers_stay_within_their_bound() {
+        let check = |write: &dyn Fn(&mut Vec<u8>)| {
+            let mut out = Vec::with_capacity(3 + MAX_NUMBER_LEN);
+            out.extend_from_slice(b"[1,");
+            let cap = out.capacity();
+            write(&mut out);
+            assert_eq!(out.capacity(), cap);
+        };
+        for v in [0, 1, -1, 99, 123_456_789, i64::MAX, i64::MIN, -(10i64.pow(18))] {
+            check(&|o| write_i64(o, v));
+        }
+        check(&|o| write_u64(o, u64::MAX));
+        for v in [-1.7976931348623157e308, -5e-324, -0.1, -1234567890123456.7, -1e-7, f64::NAN, f64::NEG_INFINITY] {
+            check(&|o| write_f64_repr(o, v));
+        }
     }
 
     #[test]
