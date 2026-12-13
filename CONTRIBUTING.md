@@ -22,6 +22,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo +nightly miri test -p esjson-core
 tests/c/run.sh                              # C API under ASan + UBSan
+scripts/check_prose.py                      # docs style
 python -m pytest                            # differential tests vs. the stdlib
 (cd fuzz && cargo +nightly fuzz run parse -- -max_total_time=60)
 ```
@@ -34,6 +35,8 @@ Run the Python tests on several interpreters when you touch behaviour that diffe
 * **No `unsafe` in `esjson-core`.** In `esjson-capi`, every `unsafe` block needs a `// SAFETY:` comment explaining why it is sound.
 * **Performance claims need numbers**: run `bench/run.py` (or `bench/perf_stat.sh` for instruction counts) before and after, and quote them in the pull request.
 * **Docs travel with code**: update `README.md`, `docs/` and `CHANGELOG.md` in the same commit as the change they describe.
+* **One line per paragraph**: in Markdown files and commit message bodies, write every paragraph and list item as a single line (no hard wrapping); `scripts/check_prose.py --fix` reformats files and CI checks them.
+* **Short changelog entries**: every `CHANGELOG.md` entry is shorter than 200 characters; split larger changes into several entries.
 
 ## Commits and pull requests
 
