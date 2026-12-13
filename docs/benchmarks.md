@@ -254,12 +254,11 @@ Rank by median time in each case (1 = fastest; the other esjson variant is not c
 
 ### Planned optimizations
 
-- SIMD UTF-8 → UCS transcoding for non-ASCII strings in `bytes` input, and SIMD (SSE2/AVX2/NEON) string scanning and escaping, in a small audited module outside the `unsafe`-free core.
-- A cache for short repeated string values.
-- Writing `dumps` output directly into the final object (halves peak memory, saves a copy).
-- Lower per-item overhead in the encoder (dict iteration, nested containers, floats), where it executes 1.6–1.9× as many instructions as orjson.
+- SIMD UTF-8 → UCS transcoding for non-ASCII strings in `bytes` input, in a small audited module outside the `unsafe`-free core. SIMD string scanning and escaping (SSE2/AVX2/NEON) can gain less: scanning is 4–7% of decoding time in profiles of the datasets.
+- Writing `dumps` output directly into the final object: halves peak memory; the copy it saves is under 3% of the time.
+- Lower per-item overhead in the encoder, which executed 1.6–1.9× as many instructions as orjson in 0.2.0. It runs at about three instructions per cycle with almost no mispredictions, so only fewer instructions help; most of the remaining cost is C-API calls (see the analysis below).
 
-Measured and kept since the published run (`perf stat`, CPU 5, median of 5 runs, cycles per call against 0.2.0):
+Measured and kept since the published run, each against the commit before it (`perf stat` on CPU 5, cycles per call, median of 5 runs, unless noted):
 
 - `loads(bytes)` checks UTF-8 only while creating strings (CPython's decoder checks them anyway) instead of in a separate pass over the whole input first: `unicode` 33% fewer cycles (27% fewer instructions), `twitter` 5%, `citm_catalog` 3%, `canada` and `small` 2%, `records` 0.4%.
 - Float formatting chooses between the shortest digits and one digit more with a mask instead of a branch: which one applies depends on the digits (about every other value of `canada`), so the branch was mispredicted 0.5 times per float. `shortest_decimal` alone: 15% fewer cycles on `canada`'s floats, 11% on `records`', 21% on random bit patterns (a Rust microbenchmark over the dataset's values); `dumps`: `canada` 3.5% fewer cycles, `records` 1.1%, others unchanged.
