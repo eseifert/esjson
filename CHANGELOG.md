@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-13
+
 ### Fixed
 
 - Running out of memory in `loads`, `dumps` and `dumpb` raises `MemoryError` instead of aborting the process.
@@ -43,5 +45,6 @@ All notable changes to this project are documented here. The format follows [Kee
 - Wheels for Linux (glibc and musl), macOS and Windows on x86-64 and ARM64; other platforms build from the sdist with a Rust toolchain.
 - Rust crates `esjson-core` and `esjson-capi` on crates.io.
 
-[Unreleased]: https://github.com/eseifert/esjson/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/eseifert/esjson/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/eseifert/esjson/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/eseifert/esjson/releases/tag/v0.1.0

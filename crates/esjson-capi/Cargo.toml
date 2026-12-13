@@ -16,7 +16,7 @@ name = "esjson"
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
-esjson-core = { path = "../esjson-core", version = "0.1.0" }
+esjson-core = { path = "../esjson-core", version = "0.2.0" }
 
 [lints]
 workspace = true

@@ -17,7 +17,7 @@ json.dumps(data, indent=2, sort_keys=True, default=str)
 * **One wheel for every Python**: the Rust library is loaded through ctypes and never links libpython, so one binary per platform serves CPython 3.10–3.15, including free-threaded (`3.14t`, `3.15t`) builds.
 * **Also a C library**: `libesjson` with a small, defensive C API.
 
-> Status: **alpha** (0.1.0). The API is the stdlib's and will not change; internals and the C API may.
+> Status: **alpha** (0.2.0). The API is the stdlib's and will not change; internals and the C API may.
 
 ## Installation
 
@@ -69,7 +69,7 @@ orjson and msgspec only serialize to `bytes`; the `bytes` comparison is in [docs
 
 Measured with [`bench/compat_matrix.py`](bench/compat_matrix.py): each library is called through the stdlib API and must produce exactly what `json` produces.
 
-| check | json 3.14 | esjson 0.1.0 | orjson 3.13.0 | ujson 6.1.0 | simplejson 4.3.0 | rapidjson 1.26 | fastsimdjson 2.2.0 | ssrjson 0.0.27 | yyjson 4.0.6 | pysimdjson 8.0.0 |
+| check | json 3.14 | esjson 0.2.0 | orjson 3.13.0 | ujson 6.1.0 | simplejson 4.3.0 | rapidjson 1.26 | fastsimdjson 2.2.0 | ssrjson 0.0.27 | yyjson 4.0.6 | pysimdjson 8.0.0 |
 |---|---|---|---|---|---|---|---|---|---|---|
 | `dumps()` output identical | ✅ | ✅ | ❌ | ❌ | ✅ | ❌ | ✅ | ❌ | ❌ | ✅ |
 | `indent=2` | ✅ | ✅ | ❌ | ❌ | ✅ | ❌ | ✅ | ❌ | ❌ | ✅ |
