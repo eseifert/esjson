@@ -272,24 +272,30 @@ pub fn shortest_decimal(bits: u64) -> (u64, i32) {
     let lower = vbl + u64::from(!even);
     let upper = vbr - u64::from(!even);
     let s = vb / 4;
-    if s >= 10 {
-        // One digit less: a multiple of 10^(k+1) inside the interval?
-        let sp = s / 10;
-        let up_inside = lower <= 40 * sp;
-        let wp_inside = 40 * sp + 40 <= upper;
-        if up_inside != wp_inside {
-            return (sp + u64::from(wp_inside), k + 1);
-        }
-    }
+    // One digit less: a multiple of 10^(k+1) inside the interval?
+    let sp = s / 10;
+    let up_inside = lower <= 40 * sp;
+    let wp_inside = 40 * sp + 40 <= upper;
+    let shorter = s >= 10 && up_inside != wp_inside;
+    // Otherwise: s or s + 1, whichever is inside; if both (or, impossible,
+    // neither) are, the closer one; ties to even.
     let u_inside = lower <= 4 * s;
     let w_inside = 4 * s + 4 <= upper;
-    if u_inside != w_inside {
-        return (s + u64::from(w_inside), k);
-    }
-    // Both (or, impossible, neither) inside: the closer one; ties to even.
     let mid = 4 * s + 2;
-    let up = vb > mid || (vb == mid && s & 1 != 0);
-    (s + u64::from(up), k)
+    let closer_up = vb > mid || (vb == mid && s & 1 != 0);
+    let up = if u_inside != w_inside { w_inside } else { closer_up };
+    // Whether the shorter result exists depends on the digits (about every
+    // other value of typical data), so the choice is made without a branch,
+    // which would be mispredicted that often.
+    let d = select(shorter, sp + u64::from(wp_inside), s + u64::from(up));
+    (d, k + i32::from(shorter))
+}
+
+/// `if c { a } else { b }`, computed with a mask instead of a branch.
+#[inline(always)]
+fn select(c: bool, a: u64, b: u64) -> u64 {
+    let mask = u64::from(c).wrapping_neg();
+    (a & mask) | (b & !mask)
 }
 
 /// The JSON(5)/JavaScript token for a non-finite float.
