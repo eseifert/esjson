@@ -266,8 +266,17 @@ def _probe_layout(ob_type_offset):
     def str_layout():
         if not all(rd_ssize(id(t) + size_off) == len(t) for t in ascii + other):
             return False
-        states_a = [rd_u32(id(t) + state_off) for t in ascii]
-        states_o = [rd_u32(id(t) + state_off) for t in other]
+        # The state bitfield is one 32-bit word, except on free-threaded MSVC
+        # builds: there `interned` is an unsigned char and MSVC starts the
+        # following unsigned-int bitfields in the next word.
+        for st_off in (state_off, state_off + 4):
+            if all(st_off + 4 <= sys.getsizeof(t) for t in ascii + other) and str_state(st_off):
+                return True
+        return False
+
+    def str_state(st_off):
+        states_a = [rd_u32(id(t) + st_off) for t in ascii]
+        states_o = [rd_u32(id(t) + st_off) for t in other]
         all_and = and_a = 0xFFFFFFFF
         or_o = 0
         for st in states_a + states_o:
@@ -286,7 +295,7 @@ def _probe_layout(ob_type_offset):
             raw = ctypes.string_at(id(t) + data_off, len(t) + 1)
             if raw != t.encode() + b"\0":
                 return False
-        out.update(str_length=size_off, str_state=state_off, str_ascii_mask=ascii_bit,
+        out.update(str_length=size_off, str_state=st_off, str_ascii_mask=ascii_bit,
                    str_compact_mask=compact, str_ascii_data=data_off)
         return True
 
@@ -303,7 +312,7 @@ def _probe_layout(ob_type_offset):
         ucs2 = ["".join(["\u20ac", str(i)]) * (i + 1) for i in range(6)] + ["".join(["\u0100", "\uffff"])]
         ucs4 = ["".join(["\U0001F600", str(i)]) * (i + 1) for i in range(6)] + ["".join(["\U0010FFFF", "a"])]
         def st(t):
-            return rd_u32(id(t) + state_off)
+            return rd_u32(id(t) + out["str_state"])
         def only(group, others):
             m = 0xFFFFFFFF
             for t in group:
