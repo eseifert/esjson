@@ -878,6 +878,13 @@ pub(super) fn dumps_impl<'a>(
         level: 0,
     };
     enc.out.clear();
+    // Start at a power of two: the writers reserve fixed-size windows (up to
+    // 40 bytes), and growing an empty buffer to such an odd size first would
+    // make every later doubling end at an odd size too (e.g. 4.375 instead of
+    // 4 MiB), which made glibc return the freed buffer to the OS after every
+    // large call and page it in again (1,000 page faults per call measured
+    // for canada.json).
+    enc.out.reserve(4096);
     let result = match enc.value(obj) {
         Ok(()) => {
             let o = &enc.out;
