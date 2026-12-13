@@ -180,13 +180,20 @@ fn escape_mask(w: u64, ascii_only: bool) -> u64 {
     m & HI
 }
 
-/// True if no byte of `s` (at most 16 bytes) needs escaping, see
-/// [`escape_special`]: two overlapping word loads instead of a loop.
+/// True if no byte of `s` (at most 32 bytes) needs escaping, see
+/// [`escape_special`]: up to four overlapping word loads instead of a loop.
 #[inline(always)]
 pub fn short_needs_no_escape(s: &[u8], ascii_only: bool) -> bool {
     let n = s.len();
-    debug_assert!(n <= 16);
-    if n >= 8 {
+    debug_assert!(n <= 32);
+    if n > 16 {
+        // Words at 0, 8, n-16 and n-8 cover every byte for n <= 32.
+        let m = escape_mask(load(s, 0), ascii_only)
+            | escape_mask(load(s, 8), ascii_only)
+            | escape_mask(load(s, n - 16), ascii_only)
+            | escape_mask(load(s, n - 8), ascii_only);
+        m == 0
+    } else if n >= 8 {
         (escape_mask(load(s, 0), ascii_only) | escape_mask(load(s, n - 8), ascii_only)) == 0
     } else if n >= 4 {
         let half = |i: usize| {
@@ -286,7 +293,7 @@ mod tests {
                         let naive = v[start..].iter().position(|&b| special(b, ascii)).map_or(len, |p| p + start);
                         assert_eq!(escape_special(&v, start, ascii), naive, "{v:?} {start} {ascii}");
                     }
-                    if len <= 16 {
+                    if len <= 32 {
                         assert_eq!(short_needs_no_escape(&v, ascii), !v.iter().any(|&b| special(b, ascii)), "{v:?}");
                     }
                 }

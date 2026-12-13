@@ -78,12 +78,12 @@ static NEEDS_ESCAPE: [bool; 256] = {
 /// escaped and the bytes are copied through unchanged.
 pub fn write_str(out: &mut Vec<u8>, s: &[u8], ascii_only: bool) {
     let n = s.len();
-    if n <= 16 && scan::short_needs_no_escape(s, ascii_only) {
+    if n <= 32 && scan::short_needs_no_escape(s, ascii_only) {
         // Most keys and many values: a window pre-filled with quotes and
         // fixed-size copies (no memcpy call); the byte after the string is
         // already the closing quote.
         let base = out.len();
-        out.extend_from_slice(&[b'"'; 18]);
+        out.extend_from_slice(&[b'"'; 34]);
         copy_short(&mut out[base + 1..base + 1 + n], s);
         out.truncate(base + n + 2);
         return;
@@ -136,12 +136,15 @@ pub fn write_str(out: &mut Vec<u8>, s: &[u8], ascii_only: bool) {
     out.push(b'"');
 }
 
-/// `dst.copy_from_slice(src)` for at most 16 bytes, as two overlapping
+/// `dst.copy_from_slice(src)` for at most 32 bytes, as two overlapping
 /// fixed-size copies.
 #[inline(always)]
 fn copy_short(dst: &mut [u8], src: &[u8]) {
     let n = src.len();
-    if n >= 8 {
+    if n >= 16 {
+        dst[..16].copy_from_slice(&src[..16]);
+        dst[n - 16..n].copy_from_slice(&src[n - 16..n]);
+    } else if n >= 8 {
         dst[..8].copy_from_slice(&src[..8]);
         dst[n - 8..n].copy_from_slice(&src[n - 8..n]);
     } else if n >= 4 {

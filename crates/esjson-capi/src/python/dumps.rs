@@ -107,14 +107,22 @@ impl<'a> Encoder<'a> {
         }
     }
 
+    /// The key separator (`": "` or `":"` nearly always): fixed-size
+    /// writes instead of a variable-length copy.
+    #[inline(always)]
+    fn key_separator(&mut self) {
+        match self.key_sep {
+            [a] => self.out.push(*a),
+            [a, b] => self.out.extend_from_slice(&[*a, *b]),
+            sep => self.out.extend_from_slice(sep),
+        }
+    }
+
     #[inline(always)]
     fn separator(&mut self) {
         match self.item_sep {
             [a] => self.out.push(*a),
-            [a, b] => {
-                self.out.push(*a);
-                self.out.push(*b);
-            }
+            [a, b] => self.out.extend_from_slice(&[*a, *b]),
             sep => self.out.extend_from_slice(sep),
         }
         if self.indent.is_some() {
@@ -599,7 +607,7 @@ impl<'a> Encoder<'a> {
                 self.newline(self.level);
             }
             self.write_exact_str(k)?;
-            self.out.extend_from_slice(self.key_sep);
+            self.key_separator();
             return Ok(true);
         }
         // SAFETY: type object.
@@ -650,7 +658,7 @@ impl<'a> Encoder<'a> {
             self.out.extend_from_slice(&text);
             self.out.push(b'"');
         }
-        self.out.extend_from_slice(self.key_sep);
+        self.key_separator();
         Ok(true)
     }
 
