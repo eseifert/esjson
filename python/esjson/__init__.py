@@ -397,6 +397,14 @@ def dumpb(obj, *, skipkeys=False, ensure_ascii=True, check_circular=True,
                  sort_keys=sort_keys).encode("utf-8", "surrogatepass")
 
 
+if NATIVE:
+    # The public loads/dumps/dumpb are native builtins that handle common
+    # calls directly and forward everything else to the Python
+    # implementations above (which stay available for that purpose).
+    _native.fallback_loads, _native.fallback_dumps, _native.fallback_dumpb = loads, dumps, dumpb
+    loads, dumps, dumpb = _native.funcs["entry_points"](_native)
+
+
 def patch_stdlib() -> None:
     """Make the standard :mod:`json` module use esjson for ``loads``,
     ``load``, ``dumps`` and ``dump`` (affects every library in the process).

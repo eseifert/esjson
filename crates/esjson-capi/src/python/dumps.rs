@@ -31,12 +31,12 @@ use super::{
 };
 
 /// Dumps flags (must match `esjson/__init__.py`).
-const D_ASCII: u32 = 1;
-const D_ALLOW_NAN: u32 = 2;
-const D_SORT_KEYS: u32 = 4;
-const D_SKIPKEYS: u32 = 8;
-const D_CHECK_CIRCULAR: u32 = 16;
-const D_BYTES: u32 = 32;
+pub(super) const D_ASCII: u32 = 1;
+pub(super) const D_ALLOW_NAN: u32 = 2;
+pub(super) const D_SORT_KEYS: u32 = 4;
+pub(super) const D_SKIPKEYS: u32 = 8;
+pub(super) const D_CHECK_CIRCULAR: u32 = 16;
+pub(super) const D_BYTES: u32 = 32;
 
 const TPFLAGS_LONG_SUBCLASS: u64 = 1 << 24;
 const TPFLAGS_LIST_SUBCLASS: u64 = 1 << 25;
@@ -729,7 +729,7 @@ impl PyRef {
     }
 }
 
-fn dumps_impl<'a>(
+pub(super) fn dumps_impl<'a>(
     a: &'a Api,
     obj: Obj,
     flags: u32,

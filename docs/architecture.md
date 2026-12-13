@@ -40,6 +40,8 @@ A conventional extension module is compiled against one CPython version's header
 
 From then on Python calls esjson exactly like a C extension — through CPython's native calling convention, not through libffi. A ctypes call costs ~550 ns; a builtin function call ~30 ns, which matters for small documents.
 
+The public `esjson.loads`, `esjson.dumps` and `esjson.dumpb` are such builtins themselves (`METH_FASTCALL | METH_KEYWORDS`, `src/python/entry.rs`): they parse the keyword arguments in Rust and handle the common calls without any Python code in between. Anything they do not handle — a custom `cls`, hooks, `strict=`, keyword-passed documents, unusual option types, every error — is forwarded unchanged to the Python implementation in `__init__.py`, so behaviour stays identical to the stdlib.
+
 Consequences:
 
 * **One binary per platform for every CPython version** (3.10–3.15, GIL and free-threaded). Wheels are tagged `py3-none-<platform>`.

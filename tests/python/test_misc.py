@@ -111,3 +111,43 @@ def test_subinterpreter_falls_back_to_stdlib():
         )
     finally:
         interp.close()
+
+
+def test_entry_points_forward_unusual_calls():
+    from conftest import outcome
+
+    calls = [
+        ((), {"s": "[1]"}),
+        (("[1]",), {"strict": False}),
+        (("[1]",), {"bogus": 1}),
+        (("[1]", "extra"), {}),
+        ((), {}),
+        (("[1.5]",), {"parse_float": str, "cls": None}),
+    ]
+    for args, kw in calls:
+        assert outcome(esjson.loads, *args, **kw) == outcome(json.loads, *args, **kw), (args, kw)
+    dump_calls = [
+        ((), {"obj": [1]}),
+        (([1],), {"bogus": 1}),
+        (([1], 2), {}),
+        (([1, [2]],), {"indent": 1 << 17}),
+        (([1, [2]],), {"indent": -3}),
+        (([1, [2]],), {"indent": False}),
+        (([1],), {"separators": [",", ":"]}),
+        (([1],), {"separators": (",", ":", "!")}),
+        (([1],), {"ensure_ascii": 0, "sort_keys": "yes", "check_circular": [], "allow_nan": None}),
+    ]
+    for args, kw in dump_calls:
+        assert outcome(esjson.dumps, *args, **kw) == outcome(json.dumps, *args, **kw), (args, kw)
+
+
+def test_entry_points_look_like_functions():
+    import inspect
+
+    assert inspect.signature(esjson.loads) == inspect.signature(json.loads) or "array_hook" not in str(
+        inspect.signature(json.loads)
+    )
+    assert list(inspect.signature(esjson.dumps).parameters) == list(inspect.signature(json.dumps).parameters)
+    if esjson.NATIVE:
+        assert repr(esjson.loads) == "<built-in function loads>"
+        assert esjson.loads.__module__ == "esjson"

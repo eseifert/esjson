@@ -19,7 +19,7 @@ const SIG_FALLBACK: u32 = 0;
 const SIG_BOM: u32 = 100;
 
 /// Loads flag: reject control characters in strings (stdlib `strict=True`).
-const LOAD_STRICT: u32 = 1;
+pub(super) const LOAD_STRICT: u32 = 1;
 
 const KEY_CACHE_SLOTS: usize = 1024;
 const KEY_CACHE_MAX_LEN: usize = 64;
@@ -419,7 +419,7 @@ fn parse_error(a: &Api, bytes: &[u8], e: esjson_core::ParseError) -> PyErrSet {
     signal(a, e.code.as_u32(), pos, alt)
 }
 
-fn loads_impl(a: &Api, s: Obj, flags: u32, hooks: Obj) -> PyResult<PyRef> {
+pub(super) fn loads_impl(a: &Api, s: Obj, flags: u32, hooks: Obj) -> PyResult<PyRef> {
     // SAFETY: `s` and `hooks` are live objects passed by ctypes.
     let hooks = unsafe { Hooks::from_tuple(a, hooks) }?;
     // SAFETY: as above.

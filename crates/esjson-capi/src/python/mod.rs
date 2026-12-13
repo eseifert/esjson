@@ -16,6 +16,7 @@
 
 pub mod api;
 mod dumps;
+mod entry;
 mod loads;
 
 use core::ffi::c_char;
@@ -248,6 +249,49 @@ struct MethodDef {
 
 const METH_O: core::ffi::c_int = 0x0008;
 const METH_FASTCALL: core::ffi::c_int = 0x0080;
+const METH_KEYWORDS: core::ffi::c_int = 0x0002;
+
+/// `METH_FASTCALL | METH_KEYWORDS` implementation signature.
+pub type MethFastKw = unsafe extern "C" fn(Obj, *const Obj, Ssize, Obj) -> Obj;
+
+/// Creates the public entry points `(loads, dumps, dumpb)` as builtin
+/// functions bound to `module` (`esjson._native`), whose attributes
+/// `fallback_loads/dumps/dumpb` are the Python implementations that the
+/// builtins forward unusual calls to (see `entry.rs`).
+///
+/// # Safety
+/// GIL held; `esjson_py_init` succeeded; `module` is a module object.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn esjson_py_entry_points(module: Obj) -> Obj {
+    guard(|a| {
+        if module.is_null() || module == a.none {
+            return Err(raise(a, RaiseCode::BadCall, None));
+        }
+        let defs: [(&'static core::ffi::CStr, MethFastKw, &'static [u8]); 3] = [
+            (c"loads", entry::loads_entry, entry::LOADS_DOC),
+            (c"dumps", entry::dumps_entry, entry::DUMPS_DOC),
+            (c"dumpb", entry::dumpb_entry, entry::DUMPB_DOC),
+        ];
+        let slf_module = module;
+        // SAFETY: NUL-terminated literal.
+        let name_obj = PyRef::owned(unsafe { (a.unicode_from_string)(c"esjson".as_ptr()) })?;
+        let mut funcs = Vec::with_capacity(3);
+        for (name, meth, doc) in defs {
+            let def = Box::leak(Box::new(MethodDef {
+                name: name.as_ptr(),
+                meth: meth as *const core::ffi::c_void,
+                flags: METH_FASTCALL | METH_KEYWORDS,
+                doc: doc.as_ptr().cast(),
+            }));
+            // SAFETY: valid, 'static method definition; GIL held.
+            let f = PyRef::owned(unsafe {
+                (a.cfunction_new_ex)((def as *mut MethodDef).cast(), slf_module, name_obj.as_ptr())
+            })?;
+            funcs.push(f);
+        }
+        tuple(a, funcs)
+    })
+}
 
 /// `METH_O` implementation signature.
 pub type MethO = unsafe extern "C" fn(Obj, Obj) -> Obj;

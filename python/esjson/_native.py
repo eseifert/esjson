@@ -21,7 +21,7 @@ from ctypes import c_int, c_size_t, c_ssize_t, c_uint32, c_void_p, py_object
 
 __all__ = ["available", "load_error", "Signal"]
 
-ABI_VERSION = 4
+ABI_VERSION = 5
 FLAG_FREE_THREADED = 1
 FLAG_ADD_NOTES = 2
 FLAG_EMPTY_DICT_SHORTCUT = 4
@@ -126,6 +126,11 @@ _FUNCS = [
     ("leave_recursive_call", "Py_LeaveRecursiveCall"),
     ("gc_disable", "PyGC_Disable"),
     ("gc_enable", "PyGC_Enable"),
+    ("object_call", "PyObject_Call"),
+    ("object_is_true", "PyObject_IsTrue"),
+    ("err_exception_matches", "PyErr_ExceptionMatches"),
+    ("unicode_from_string", "PyUnicode_FromString"),
+    ("object_get_attr_string", "PyObject_GetAttrString"),
 ]
 
 _OBJECTS = [
@@ -294,6 +299,9 @@ def _load():
     lib.esjson_py_get_max_depth.restype = c_size_t
     funcs["set_max_depth"] = lib.esjson_py_set_max_depth
     funcs["get_max_depth"] = lib.esjson_py_get_max_depth
+    lib.esjson_py_entry_points.argtypes = [py_object]
+    lib.esjson_py_entry_points.restype = py_object
+    funcs["entry_points"] = lib.esjson_py_entry_points
     return path, funcs
 
 
