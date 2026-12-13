@@ -1,0 +1,8 @@
+# The sdist must build libesjson from source (setup.py runs cargo), so it
+# carries the Cargo workspace. fuzz/ is excluded from the workspace and not
+# needed; the Python tests let packagers test what they built.
+include README.md CHANGELOG.md Cargo.toml Cargo.lock
+recursive-include crates Cargo.toml README.md LICENSE-* *.rs *.h
+recursive-include tests/python *.py
+recursive-include tests/cpython *.py
+global-exclude *.py[cod] __pycache__
