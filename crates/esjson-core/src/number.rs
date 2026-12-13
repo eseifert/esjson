@@ -37,7 +37,10 @@ pub fn write_u64(out: &mut Vec<u8>, v: u64) {
         return;
     }
     let (hi, lo) = (v / 100_000_000, (v % 100_000_000) as u32);
-    if hi < 100_000_000 {
+    if hi < 10 {
+        // Nine digits (e.g. many IDs): a single leading digit.
+        out.push(b'0' + hi as u8);
+    } else if hi < 100_000_000 {
         write_up_to_eight(out, hi as u32);
     } else {
         // hi < 2^64 / 10^8 < 10^12: at most four leading digits.
