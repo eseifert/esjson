@@ -149,7 +149,7 @@ jobs:
       - run: cargo install cargo-fuzz --locked
       - run: |
           cd fuzz
-          for t in parse units roundtrip writer float; do
+          for t in parse units roundtrip writer float capi; do
             cargo +nightly fuzz run "$t" -- -max_total_time=60 -max_len=8192
           done
 

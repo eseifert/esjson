@@ -10,6 +10,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 esjson-core = { path = "../crates/esjson-core" }
+esjson-capi = { path = "../crates/esjson-capi" }
 ryu = "1.0.20"
 
 [[bin]]
@@ -43,6 +44,13 @@ bench = false
 [[bin]]
 name = "units"
 path = "fuzz_targets/units.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "capi"
+path = "fuzz_targets/capi.rs"
 test = false
 doc = false
 bench = false
