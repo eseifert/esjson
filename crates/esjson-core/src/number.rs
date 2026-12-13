@@ -24,26 +24,37 @@ const DIGIT_PAIRS: &[u8; 200] = b"\
 6061626364656667686970717273747576777879\
 8081828384858687888990919293949596979899";
 
-/// Appends the decimal representation of `v` (two digits per division).
+/// Appends the decimal representation of `v`: digit pairs written from the
+/// end into a fixed-size window (no variable-length copy).
 #[inline]
 pub fn write_u64(out: &mut Vec<u8>, mut v: u64) {
-    let mut buf = [0u8; 20];
-    let mut i = buf.len();
+    if v < 10 {
+        out.push(b'0' + v as u8);
+        return;
+    }
+    if v < 100 {
+        let r = v as usize * 2;
+        out.extend_from_slice(&[DIGIT_PAIRS[r], DIGIT_PAIRS[r + 1]]);
+        return;
+    }
+    let n = decimal_len(v);
+    let base = out.len();
+    out.extend_from_slice(&[0u8; 20]);
+    let o = &mut out[base..base + 20];
+    let mut i = n;
     while v >= 100 {
         let r = (v % 100) as usize * 2;
         v /= 100;
         i -= 2;
-        buf[i..i + 2].copy_from_slice(&DIGIT_PAIRS[r..r + 2]);
+        o[i..i + 2].copy_from_slice(&DIGIT_PAIRS[r..r + 2]);
     }
     if v >= 10 {
         let r = v as usize * 2;
-        i -= 2;
-        buf[i..i + 2].copy_from_slice(&DIGIT_PAIRS[r..r + 2]);
+        o[i - 2..i].copy_from_slice(&DIGIT_PAIRS[r..r + 2]);
     } else {
-        i -= 1;
-        buf[i] = b'0' + v as u8;
+        o[i - 1] = b'0' + v as u8;
     }
-    out.extend_from_slice(&buf[i..]);
+    out.truncate(base + n);
 }
 
 /// Appends `v` formatted like Python's `repr(float)`. Non-finite values are
@@ -603,6 +614,32 @@ mod tests {
             v += step;
         }
         assert_eq!(&eight_digits_ascii(99_999_999), b"99999999");
+    }
+
+    #[test]
+    fn integers_match_format() {
+        let mut vals: Vec<u64> = vec![0, 1, 9, 10, 99, 100, 101, 999, 1000, u64::MAX, u64::MAX - 1, 1 << 63];
+        let mut p = 1u64;
+        for _ in 0..19 {
+            p *= 10;
+            vals.extend([p - 1, p, p + 1]);
+        }
+        let mut state = 0x0123_4567_89AB_CDEFu64;
+        for _ in 0..if cfg!(miri) { 100 } else { 100_000 } {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            vals.extend([state, state >> (state % 64)]);
+        }
+        for v in vals {
+            let mut o = vec![b'x'];
+            write_u64(&mut o, v);
+            assert_eq!(&o[1..], v.to_string().as_bytes());
+            let s = v as i64;
+            let mut o = Vec::new();
+            write_i64(&mut o, s);
+            assert_eq!(o, s.to_string().as_bytes());
+        }
     }
 
     #[test]

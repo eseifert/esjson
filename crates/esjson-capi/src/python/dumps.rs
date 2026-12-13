@@ -292,26 +292,36 @@ impl<'a> Encoder<'a> {
 
     // ------------------------------------------------------------ bookkeeping
 
+    #[inline]
     fn enter_marker(&mut self, o: Obj) -> PyResult<bool> {
         if !self.flag(D_CHECK_CIRCULAR) {
             return Ok(false);
         }
         let id = o as usize;
         let n = self.n_markers;
-        if self.markers[..n.min(MARKER_SCAN)].contains(&id)
-            || (n > MARKER_SCAN && self.deep_markers.as_ref().is_some_and(|d| d.contains(&id)))
-        {
+        if n < MARKER_SCAN {
+            // The containers being encoded are the first `n` markers.
+            if self.markers[..n].contains(&id) {
+                return Err(raise(self.a, RaiseCode::Circular, None));
+            }
+            self.markers[n] = id;
+            self.n_markers = n + 1;
+            return Ok(true);
+        }
+        self.enter_deep_marker(id)
+    }
+
+    #[cold]
+    fn enter_deep_marker(&mut self, id: usize) -> PyResult<bool> {
+        if self.markers.contains(&id) || self.deep_markers.as_ref().is_some_and(|d| d.contains(&id)) {
             return Err(raise(self.a, RaiseCode::Circular, None));
         }
-        if n < MARKER_SCAN {
-            self.markers[n] = id;
-        } else {
-            self.deep_markers.get_or_insert_with(HashSet::new).insert(id);
-        }
-        self.n_markers = n + 1;
+        self.deep_markers.get_or_insert_with(HashSet::new).insert(id);
+        self.n_markers += 1;
         Ok(true)
     }
 
+    #[inline]
     fn leave_marker(&mut self, o: Obj, marker: bool) {
         if marker {
             // Markers are strictly nested: the last one is ours.
@@ -395,6 +405,11 @@ impl<'a> Encoder<'a> {
         if self.try_inline(o)? {
             return Ok(());
         }
+        self.value_not_inline(o)
+    }
+
+    /// [`Self::value`] for an object that [`Self::try_inline`] declined.
+    fn value_not_inline(&mut self, o: Obj) -> PyResult<()> {
         let a = self.a;
         // SAFETY: live object.
         let t = unsafe { type_of(a, o) };
@@ -573,7 +588,7 @@ impl<'a> Encoder<'a> {
                 Ok(false) => {
                     // SAFETY: owned before any Python code can run.
                     let item = unsafe { PyRef::borrowed(a, r) };
-                    self.value(item.as_ptr())
+                    self.value_not_inline(item.as_ptr())
                 }
                 Err(e) => Err(e),
             };
@@ -672,7 +687,7 @@ impl<'a> Encoder<'a> {
             Ok(false) => {
                 // SAFETY: owned before any Python code can run.
                 let (ko, vo) = unsafe { (PyRef::borrowed(a, k), PyRef::borrowed(a, v)) };
-                let r = self.value(vo.as_ptr());
+                let r = self.value_not_inline(vo.as_ptr());
                 if r.is_err() {
                     self.note(container, Note::DictItem(&ko));
                 }
