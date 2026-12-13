@@ -539,6 +539,32 @@ mod tests {
     }
 
     #[test]
+    fn fixed_notation_matches_ryu() {
+        // Every digit count (1 to 17) and decimal point position around the
+        // fixed-notation range (after digit 1 to 16), from decimal literals.
+        let mut state = 0x0DDB_A11C_AFE5_EED5u64;
+        let rounds = if cfg!(miri) { 2 } else { 400 };
+        for nd in 1..=17u32 {
+            for decpt in -2..=18i32 {
+                for _ in 0..rounds {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    let lo = 10u64.pow(nd - 1);
+                    let m = lo + state % (9 * lo);
+                    let text = format!("{m}e{}", decpt - nd as i32);
+                    let v: f64 = text.parse().unwrap();
+                    check_against_ryu(v);
+                    check_against_ryu(-v);
+                }
+            }
+        }
+        for v in [1234567890123456.0, 999999999999999.9, 1e15, 9007199254740993.0, 0.1, 1.5, 100.0, 123.456] {
+            check_against_ryu(v);
+        }
+    }
+
+    #[test]
     fn shortest_decimal_matches_ryu() {
         // Every binade: its first value (a power of two, where the gap below
         // is halved), neighbours and the last value; all subnormal widths.
