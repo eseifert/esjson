@@ -26,15 +26,14 @@ The same workflow runs without publishing on pull requests that touch packaging 
 2. In `CHANGELOG.md`, rename `[Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD`, start a new empty `[Unreleased]` section and update the links at the bottom. The section becomes the text of the GitHub release.
 3. Commit (`Release X.Y.Z`), push to `main` and wait for CI. Optionally run the wheels workflow on `main` (`gh workflow run wheels.yml --ref main`).
 4. Check and tag the release commit on `main`: `scripts/release.py check --tag vX.Y.Z`, then `git tag -s vX.Y.Z -m "esjson X.Y.Z"` and `git push origin vX.Y.Z`.
-5. Approve the `pypi` and `crates-io` deployments in the workflow run if the environments require a reviewer.
-6. Afterwards, look at the PyPI page, crates.io, docs.rs and the GitHub release.
+5. Afterwards, look at the PyPI page, crates.io, docs.rs and the GitHub release.
 
 ## One-time setup
 
 * **Signing key**: the `version` job rejects lightweight tags and tags whose signature GitHub did not verify. Sign with a GPG or SSH key that is registered as a *signing* key on your GitHub account, with a tagger email that is a verified address of that account (`git config tag.gpgSign true` signs every tag).
 * **PyPI**: a trusted publisher for the project `esjson` (a pending publisher before the first release) with owner `eseifert`, repository `esjson`, workflow `wheels.yml` and environment `pypi`.
 * **crates.io**: trusted publishing cannot create a crate, so a maintainer published 0.1.0 of both crates with a short-lived API token scoped to publishing new crates (`cargo publish --workspace`). Each crate's settings page then gets a trusted publisher with owner `eseifert`, repository `esjson`, workflow `wheels.yml` and environment `crates-io`, and the token is revoked. The `crates` job skips versions that are already on crates.io, so the `v0.1.0` tag needed no token.
-* **GitHub environments** `pypi` and `crates-io`: limit deployments to tags matching `v*`; a required reviewer adds a manual approval before anything is published.
+* **GitHub environments** `pypi` and `crates-io`: limit deployments to tags matching `v*`, without required reviewers: the signed tag is the only approval a release needs.
 * **Tag protection** (recommended): a repository ruleset that allows only maintainers to create, update or delete tags matching `v*`.
 
 ## When something fails
