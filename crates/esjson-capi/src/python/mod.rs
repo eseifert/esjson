@@ -17,6 +17,7 @@
 pub mod api;
 mod dumps;
 mod entry;
+pub mod fast;
 mod loads;
 
 use core::ffi::c_char;
@@ -118,6 +119,21 @@ pub fn int(a: &Api, v: i64) -> PyResult<PyRef> {
 
 /// A new `str` from UTF-8 (or, with `surrogates`, WTF-8) bytes.
 pub fn str_from(a: &Api, s: &[u8], surrogates: bool) -> PyResult<PyRef> {
+    // ASCII (the common case): allocate the compact str and copy the bytes,
+    // skipping CPython's UTF-8 decoder. Length 0/1 keep CPython's cached
+    // singletons.
+    if !surrogates && s.len() >= 2 && a.layout.has(fast::LAYOUT_STR) && esjson_core::scan::is_ascii(s) {
+        if let Some(new) = a.unicode_new {
+            // SAFETY: GIL held; a new, unshared compact ASCII str of
+            // `s.len()` bytes whose data we fill before anyone can see it
+            // (PyUnicode_New already wrote the terminating NUL).
+            unsafe {
+                let o = PyRef::owned(new(s.len() as Ssize, 127))?;
+                core::ptr::copy_nonoverlapping(s.as_ptr(), fast::ascii_str_data_mut(&a.layout, o.as_ptr()), s.len());
+                return Ok(o);
+            }
+        }
+    }
     // SAFETY: pointer/length describe a live slice; GIL held.
     unsafe {
         if surrogates {

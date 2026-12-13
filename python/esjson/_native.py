@@ -21,7 +21,7 @@ from ctypes import c_int, c_size_t, c_ssize_t, c_uint32, c_void_p, py_object
 
 __all__ = ["available", "load_error", "Signal"]
 
-ABI_VERSION = 5
+ABI_VERSION = 6
 FLAG_FREE_THREADED = 1
 FLAG_ADD_NOTES = 2
 FLAG_EMPTY_DICT_SHORTCUT = 4
@@ -139,12 +139,19 @@ _OBJECTS = [
 ]
 
 
+_LAYOUT_OFFSETS = ["var_size", "list_items", "tuple_items", "float_value", "str_length", "str_state",
+                   "str_ascii_data", "int_tag", "int_digit"]
+
+
 class _RawApi(ctypes.Structure):
     _fields_ = (
         [("struct_size", c_size_t), ("abi_version", c_uint32), ("flags", c_uint32), ("ob_type_offset", c_ssize_t)]
         + [(name, c_void_p) for name in _OBJECTS]
         + [("err_get_raised", c_void_p), ("err_set_raised", c_void_p), ("list_get_item_ref", c_void_p),
-           ("frozendict_type", c_void_p), ("cs_begin", c_void_p), ("cs_end", c_void_p)]
+           ("frozendict_type", c_void_p), ("cs_begin", c_void_p), ("cs_end", c_void_p),
+           ("unicode_new", c_void_p), ("layout_flags", c_uint32), ("str_ascii_mask", c_uint32),
+           ("str_compact_mask", c_uint32), ("_pad", c_uint32)]
+        + [(name, c_ssize_t) for name in _LAYOUT_OFFSETS]
         + [(field, c_void_p) for field, _ in _FUNCS]
     )
 
@@ -191,6 +198,128 @@ def _ob_type_offset():
         if all(c_void_p.from_address(id(o) + off).value == id(type(o)) for o in samples):
             found.append(off)
     return found[0] if len(found) == 1 else None
+
+
+# Fast-path layout flags (must match crates/esjson-capi/src/python/api.rs)
+LAYOUT_LIST = 1      # PyListObject: ob_size, ob_item
+LAYOUT_TUPLE = 2     # PyTupleObject: inline ob_item
+LAYOUT_FLOAT = 4     # PyFloatObject: ob_fval
+LAYOUT_STR = 8       # compact ASCII str: length, state bits, inline data
+LAYOUT_INT = 16      # compact int value (one 30-bit digit)
+LAYOUT_INT_TAG = 32  # int uses lv_tag (3.12+) instead of a signed ob_size
+
+
+def _probe_layout(ob_type_offset):
+    """Locate and verify the object fields used by the fast paths.
+
+    Only the layout expected for the running CPython version is checked (no
+    probing beyond object bounds); every fast path whose layout does not
+    verify on all samples is left disabled, and the C-API functions are used
+    instead. Returns a dict of offsets plus the LAYOUT_* flags.
+    """
+    P = ctypes.sizeof(c_void_p)
+    rd_ptr = lambda addr: c_void_p.from_address(addr).value or 0  # noqa: E731
+    rd_ssize = lambda addr: c_ssize_t.from_address(addr).value  # noqa: E731
+    rd_u32 = lambda addr: ctypes.c_uint32.from_address(addr).value  # noqa: E731
+    out = {"flags": 0, "var_size": 0, "list_items": 0, "tuple_items": 0, "float_value": 0, "str_length": 0,
+           "str_state": 0, "str_ascii_mask": 0, "str_compact_mask": 0, "str_ascii_data": 0, "int_tag": 0,
+           "int_digit": 0}
+    size_off = ob_type_offset + P
+    out["var_size"] = size_off
+
+    def check(fn):
+        try:
+            return bool(fn())
+        except Exception:  # noqa: BLE001
+            return False
+
+    lists = [[object(), object(), object()], list(range(1000, 1040)), ["a", None, 1.5], [None]]
+    if check(lambda: all(rd_ssize(id(lst) + size_off) == len(lst) for lst in lists + [[]])
+             and all(all(rd_ptr(rd_ptr(id(lst) + size_off + P) + i * P) == id(x) for i, x in enumerate(lst))
+                     for lst in lists)):
+        out["list_items"] = size_off + P
+        out["flags"] |= LAYOUT_LIST
+
+    tuples = [(object(), object()), tuple(object() for _ in range(9)), ("x", 2, None), (1,)]
+    t_items = size_off + (2 * P if sys.version_info >= (3, 14) else P)  # 3.14 added ob_hash
+    if check(lambda: all(rd_ssize(id(t) + size_off) == len(t) for t in tuples)
+             and all(all(rd_ptr(id(t) + t_items + i * P) == id(x) for i, x in enumerate(t)) for t in tuples)):
+        out["tuple_items"] = t_items
+        out["flags"] |= LAYOUT_TUPLE
+
+    floats = [0.0, -0.0, 1.5, -2.25e300, 5e-324, float("inf"), 1 / 3]
+    if check(lambda: all(ctypes.c_double.from_address(id(f) + size_off).value.hex() == f.hex() for f in floats)):
+        out["float_value"] = size_off
+        out["flags"] |= LAYOUT_FLOAT
+
+    # str: length, hash, state (4 bytes); data of compact ASCII strings
+    # follows the header (3.10/3.11 have an extra wstr pointer).
+    state_off = size_off + 2 * P
+    data_off = state_off + 4
+    data_off = (data_off + P - 1) // P * P + (P if sys.version_info < (3, 12) else 0)
+    ascii = ["".join(["ab", "cd", str(i)]) * (i + 1) for i in range(12)] + ["".join(["x", "y"])]
+    other = ["".join(["\u00e9", str(i)]) * (i + 1) for i in range(4)] + ["".join(["\u20ac", "x"]),
+                                                                       "".join(["\U0001F600", "y"])]
+
+    def str_layout():
+        if not all(rd_ssize(id(t) + size_off) == len(t) for t in ascii + other):
+            return False
+        states_a = [rd_u32(id(t) + state_off) for t in ascii]
+        states_o = [rd_u32(id(t) + state_off) for t in other]
+        all_and = and_a = 0xFFFFFFFF
+        or_o = 0
+        for st in states_a + states_o:
+            all_and &= st
+        for st in states_a:
+            and_a &= st
+        for st in states_o:
+            or_o |= st
+        # Bits set in every sample: `compact` (plus `ready` before 3.12). They
+        # are all required; requiring one too many only disables fast paths.
+        compact = all_and
+        ascii_bit = and_a & ~or_o
+        if not 1 <= bin(compact).count("1") <= 2 or bin(ascii_bit).count("1") != 1:
+            return False
+        for t in ascii:
+            raw = ctypes.string_at(id(t) + data_off, len(t) + 1)
+            if raw != t.encode() + b"\0":
+                return False
+        out.update(str_length=size_off, str_state=state_off, str_ascii_mask=ascii_bit,
+                   str_compact_mask=compact, str_ascii_data=data_off)
+        return True
+
+    if check(str_layout):
+        out["flags"] |= LAYOUT_STR
+
+    # int: one 30-bit digit after lv_tag (3.12+) or after a signed ob_size.
+    def int_layout():
+        if sys.int_info.bits_per_digit != 30 or ctypes.sizeof(ctypes.c_uint32) != 4:
+            return False
+        tagged = sys.version_info >= (3, 12)
+        digit_off = size_off + P
+        compact = [0, 1, -1, 7, -7, 255, 256, 2**29, -(2**29), 2**30 - 1, -(2**30 - 1), 123456789, -987654321]
+        big = [2**30, -(2**30), 2**62, -(2**62), 10**30]
+        for v in [int(str(x)) for x in compact + big]:  # fresh objects, not cached small ints only
+            tag = c_ssize_t.from_address(id(v) + size_off).value
+            if tagged:
+                ndigits, sign = tag >> 3, tag & 3
+                is_compact = ndigits <= 1
+                if is_compact:
+                    d = rd_u32(id(v) + digit_off) if ndigits else 0
+                    got = 0 if sign == 1 else (-d if sign == 2 else d)
+            else:
+                is_compact = -1 <= tag <= 1
+                if is_compact:
+                    d = rd_u32(id(v) + digit_off) if tag else 0
+                    got = d if tag >= 0 else -d
+            if is_compact != (abs(v) < 2**30) or (is_compact and got != v):
+                return False
+        out.update(int_tag=size_off, int_digit=digit_off)
+        out["flags"] |= LAYOUT_INT | (LAYOUT_INT_TAG if tagged else 0)
+        return True
+
+    check(int_layout)
+    return out
 
 
 def _library_candidates():
@@ -275,6 +404,14 @@ def _load():
         objects["frozendict_type"] = fd
     raw.cs_begin = _func_addr("PyCriticalSection_Begin")
     raw.cs_end = _func_addr("PyCriticalSection_End")
+    raw.unicode_new = _func_addr("PyUnicode_New")
+    if raw.unicode_new and not (not sys.flags.ignore_environment and os.environ.get("ESJSON_NO_FASTPATH")):
+        layout = _probe_layout(offset)
+        raw.layout_flags = layout["flags"]
+        raw.str_ascii_mask = layout["str_ascii_mask"]
+        raw.str_compact_mask = layout["str_compact_mask"]
+        for name in _LAYOUT_OFFSETS:
+            setattr(raw, name, layout[name])
     for field, sym in _FUNCS:
         addr = _func_addr(sym)
         if addr is None:

@@ -26,6 +26,7 @@ use esjson_core::{escape, number};
 use super::api::{
     FLAG_ADD_NOTES, FLAG_DICT_ITEMS_SNAPSHOT, FLAG_EMPTY_DICT_SHORTCUT, FLAG_FREE_THREADED, MAX_DEPTH, Obj, Ssize,
 };
+use super::fast::{self, LAYOUT_FLOAT, LAYOUT_INT, LAYOUT_LIST, LAYOUT_STR, LAYOUT_TUPLE};
 use super::{
     Api, PyErrSet, PyRef, PyResult, RaiseCode, arg_i64, call, fast_args, guard, int, raise, str_data, type_of,
 };
@@ -43,6 +44,9 @@ const TPFLAGS_LIST_SUBCLASS: u64 = 1 << 25;
 const TPFLAGS_TUPLE_SUBCLASS: u64 = 1 << 26;
 const TPFLAGS_UNICODE_SUBCLASS: u64 = 1 << 28;
 const TPFLAGS_DICT_SUBCLASS: u64 = 1 << 29;
+
+/// Recursion levels below this depth skip `Py_EnterRecursiveCall`.
+const SHALLOW_DEPTH: usize = 32;
 
 /// Number of ancestors checked by linear scan before the hash set is used.
 const MARKER_SCAN: usize = 32;
@@ -73,8 +77,9 @@ struct Encoder<'a> {
     /// the current value), in nesting order. Checked linearly for the first
     /// MARKER_SCAN entries; deeper entries are also kept in `deep_markers`
     /// so the check stays O(1) for adversarially deep structures.
-    markers: Vec<usize>,
-    deep_markers: HashSet<usize>,
+    markers: [usize; MARKER_SCAN],
+    n_markers: usize,
+    deep_markers: Option<HashSet<usize>>,
     surrogates: bool,
     max_depth: usize,
     /// Current recursion depth (containers and default() results).
@@ -104,7 +109,14 @@ impl<'a> Encoder<'a> {
 
     #[inline(always)]
     fn separator(&mut self) {
-        self.out.extend_from_slice(self.item_sep);
+        match self.item_sep {
+            [a] => self.out.push(*a),
+            [a, b] => {
+                self.out.push(*a);
+                self.out.push(*b);
+            }
+            sep => self.out.extend_from_slice(sep),
+        }
         if self.indent.is_some() {
             let l = self.layout();
             l.newline(&mut self.out, self.level);
@@ -189,11 +201,27 @@ impl<'a> Encoder<'a> {
         }
         // SAFETY: live object.
         let t = unsafe { type_of(a, p) };
+        let l = &a.layout;
         if t == a.str_type {
+            if l.has(LAYOUT_STR) {
+                // SAFETY: exact str, alive for this call.
+                if let Some(bytes) = unsafe { fast::ascii_str(l, p) } {
+                    let ascii = self.flag(D_ASCII);
+                    escape::write_str(&mut self.out, bytes, ascii);
+                    return Ok(true);
+                }
+            }
             self.write_str(p)?;
             return Ok(true);
         }
         if t == a.int_type {
+            if l.has(LAYOUT_INT) {
+                // SAFETY: exact int.
+                if let Some(v) = unsafe { fast::small_int(l, p) } {
+                    number::write_i64(&mut self.out, v);
+                    return Ok(true);
+                }
+            }
             let mut overflow: c_int = 0;
             // SAFETY: exact int; GIL held.
             let v = unsafe { (a.long_as_long_long_and_overflow)(p, &mut overflow) };
@@ -208,8 +236,13 @@ impl<'a> Encoder<'a> {
             return Ok(true);
         }
         if t == a.float_type {
-            // SAFETY: exact float; cannot fail.
-            let v = unsafe { (a.float_as_double)(p) };
+            let v = if l.has(LAYOUT_FLOAT) {
+                // SAFETY: exact float, verified ob_fval offset.
+                unsafe { fast::float_value(l, p) }
+            } else {
+                // SAFETY: exact float; cannot fail.
+                unsafe { (a.float_as_double)(p) }
+            };
             if !v.is_finite() && !self.flag(D_ALLOW_NAN) {
                 return Ok(false); // error path: the message is formatted in Python
             }
@@ -226,36 +259,45 @@ impl<'a> Encoder<'a> {
             return Ok(false);
         }
         let id = o as usize;
-        let head = &self.markers[..self.markers.len().min(MARKER_SCAN)];
-        if head.contains(&id) || (self.markers.len() > MARKER_SCAN && self.deep_markers.contains(&id)) {
+        let n = self.n_markers;
+        if self.markers[..n.min(MARKER_SCAN)].contains(&id)
+            || (n > MARKER_SCAN && self.deep_markers.as_ref().is_some_and(|d| d.contains(&id)))
+        {
             return Err(raise(self.a, RaiseCode::Circular, None));
         }
-        if self.markers.len() >= MARKER_SCAN {
-            self.deep_markers.insert(id);
+        if n < MARKER_SCAN {
+            self.markers[n] = id;
+        } else {
+            self.deep_markers.get_or_insert_with(HashSet::new).insert(id);
         }
-        self.markers.push(id);
+        self.n_markers = n + 1;
         Ok(true)
     }
 
-    fn leave_marker(&mut self, marker: bool) {
+    fn leave_marker(&mut self, o: Obj, marker: bool) {
         if marker {
             // Markers are strictly nested: the last one is ours.
-            if let Some(id) = self.markers.pop() {
-                if self.markers.len() >= MARKER_SCAN {
-                    self.deep_markers.remove(&id);
+            self.n_markers -= 1;
+            if self.n_markers >= MARKER_SCAN {
+                if let Some(d) = self.deep_markers.as_mut() {
+                    d.remove(&(o as usize));
                 }
             }
         }
     }
 
     /// Enters one recursion level (esjson's limit + CPython's C stack guard).
+    /// The first `SHALLOW_DEPTH` levels use at most a few KiB of stack, so
+    /// CPython's check is only consulted beyond them.
     fn enter(&mut self) -> PyResult<()> {
         if self.depth >= self.max_depth {
             return Err(raise(self.a, RaiseCode::EncodeDepth, None));
         }
-        // SAFETY: GIL held; paired with `leave`.
-        if unsafe { (self.a.enter_recursive_call)(c" while encoding a JSON object".as_ptr()) } != 0 {
-            return Err(PyErrSet);
+        if self.depth >= SHALLOW_DEPTH {
+            // SAFETY: GIL held; paired with `leave` (same depth threshold).
+            if unsafe { (self.a.enter_recursive_call)(c" while encoding a JSON object".as_ptr()) } != 0 {
+                return Err(PyErrSet);
+            }
         }
         self.depth += 1;
         Ok(())
@@ -263,8 +305,10 @@ impl<'a> Encoder<'a> {
 
     fn leave(&mut self) {
         self.depth -= 1;
-        // SAFETY: paired with a successful `enter`.
-        unsafe { (self.a.leave_recursive_call)() };
+        if self.depth >= SHALLOW_DEPTH {
+            // SAFETY: paired with the successful `enter` at this depth.
+            unsafe { (self.a.leave_recursive_call)() };
+        }
     }
 
     /// Adds a CPython 3.14 style note ("when serializing list item 0") to
@@ -380,7 +424,7 @@ impl<'a> Encoder<'a> {
             self.note(o, Note::Object);
             return r;
         }
-        self.leave_marker(marker);
+        self.leave_marker(o, marker);
         Ok(())
     }
 
@@ -388,18 +432,33 @@ impl<'a> Encoder<'a> {
     /// `PySequence_Fast`).
     fn seq(&mut self, o: Obj, exact: bool, is_list: bool) -> PyResult<()> {
         let a = self.a;
-        let (seq, is_list) = if !exact {
-            // SAFETY: GIL held.
-            (PyRef::owned(unsafe { (a.sequence_list)(o) })?, true)
+        let l = &a.layout;
+        // Subclasses are materialized through __iter__ (like PySequence_Fast);
+        // exact lists/tuples are read in place: the caller keeps `o` alive.
+        let materialized = if exact {
+            None
         } else {
-            // SAFETY: `o` is alive; we keep our own reference while
-            // default() callbacks may run.
-            (unsafe { PyRef::borrowed(a, o) }, is_list)
+            // SAFETY: GIL held.
+            Some(PyRef::owned(unsafe { (a.sequence_list)(o) })?)
         };
-        let p = seq.as_ptr();
+        let is_list = is_list || materialized.is_some();
+        let p = materialized.as_ref().map_or(o, PyRef::as_ptr);
+        let free_threaded = a.flags & FLAG_FREE_THREADED != 0;
+        let fast_list = is_list && l.has(LAYOUT_LIST) && !free_threaded;
+        let fast_tuple = !is_list && l.has(LAYOUT_TUPLE);
         let size = |p| {
-            // SAFETY: list/tuple; GIL held.
-            unsafe { if is_list { (a.list_size)(p) } else { (a.tuple_size)(p) } }
+            // SAFETY: list/tuple; GIL held (fast_list implies a GIL build).
+            unsafe {
+                if fast_list {
+                    fast::list_len(l, p)
+                } else if fast_tuple {
+                    fast::tuple_len(l, p)
+                } else if is_list {
+                    (a.list_size)(p)
+                } else {
+                    (a.tuple_size)(p)
+                }
+            }
         };
         let n = size(p);
         if n < 0 {
@@ -422,10 +481,10 @@ impl<'a> Encoder<'a> {
         self.newline(self.level);
         let mut i: Ssize = 0;
         let mut result = Ok(());
+        let ft_list = is_list && free_threaded;
         // Re-read the size each step: default() may shrink the list.
-        let free_threaded = is_list && a.flags & FLAG_FREE_THREADED != 0;
         while i < size(p) {
-            if free_threaded {
+            if ft_list {
                 // No GIL: other threads may mutate the list at any time.
                 // PyList_GetItemRef returns a strong reference atomically
                 // (NULL + IndexError if the list shrank meanwhile).
@@ -452,8 +511,18 @@ impl<'a> Encoder<'a> {
                 i += 1;
                 continue;
             }
-            // SAFETY: index in range.
-            let r = unsafe { if is_list { (a.list_get_item)(p, i) } else { (a.tuple_get_item)(p, i) } };
+            // SAFETY: index in range (size re-read above); borrowed item.
+            let r = unsafe {
+                if fast_list {
+                    fast::list_item(l, p, i)
+                } else if fast_tuple {
+                    fast::tuple_item(l, p, i)
+                } else if is_list {
+                    (a.list_get_item)(p, i)
+                } else {
+                    (a.tuple_get_item)(p, i)
+                }
+            };
             if r.is_null() {
                 result = Err(PyErrSet);
                 break;
@@ -480,7 +549,7 @@ impl<'a> Encoder<'a> {
         self.level -= 1;
         self.leave();
         result?;
-        self.leave_marker(marker);
+        self.leave_marker(o, marker);
         self.newline(self.level);
         self.out.push(b']');
         Ok(())
@@ -499,7 +568,15 @@ impl<'a> Encoder<'a> {
             } else {
                 self.newline(self.level);
             }
-            self.write_str(k)?;
+            let l = &a.layout;
+            // SAFETY: exact str, alive for this call.
+            match if l.has(LAYOUT_STR) { unsafe { fast::ascii_str(l, k) } } else { None } {
+                Some(bytes) => {
+                    let ascii = self.flag(D_ASCII);
+                    escape::write_str(&mut self.out, bytes, ascii);
+                }
+                None => self.write_str(k)?,
+            }
             self.out.extend_from_slice(self.key_sep);
             return Ok(true);
         }
@@ -596,8 +673,8 @@ impl<'a> Encoder<'a> {
     fn dict_body(&mut self, o: Obj, exact: bool) -> PyResult<()> {
         let a = self.a;
         let marker = self.enter_marker(o)?;
-        // SAFETY: `o` is alive; our own reference while user code may run.
-        let keep = unsafe { PyRef::borrowed(a, o) };
+        // `o` is kept alive by the caller (an owned reference) while user code
+        // runs; no extra reference is needed here.
         let mut first = true;
         if self.flag(D_SORT_KEYS) || !exact || a.flags & FLAG_DICT_ITEMS_SNAPSHOT != 0 {
             // SAFETY: GIL held.
@@ -649,7 +726,7 @@ impl<'a> Encoder<'a> {
             self.level -= 1;
             result?;
         } else {
-            let d = keep.clone_ref(a);
+            let d = o;
             self.out.push(b'{');
             self.level += 1;
             let mut pos: Ssize = 0;
@@ -657,12 +734,12 @@ impl<'a> Encoder<'a> {
             // iterating (CPython's per-object lock; re-entrant for this
             // thread and suspended while it blocks, so callbacks cannot
             // deadlock). Other threads cannot mutate the dict meanwhile.
-            let _cs = CriticalSection::enter(a, d.as_ptr());
+            let _cs = CriticalSection::enter(a, d);
             let result = loop {
                 let mut k: Obj = core::ptr::null_mut();
                 let mut v: Obj = core::ptr::null_mut();
                 // SAFETY: exact dict (or private copy); GIL held.
-                if unsafe { (a.dict_next)(d.as_ptr(), &mut pos, &mut k, &mut v) } == 0 {
+                if unsafe { (a.dict_next)(d, &mut pos, &mut k, &mut v) } == 0 {
                     break Ok(());
                 }
                 match self.key(k, first) {
@@ -677,12 +754,11 @@ impl<'a> Encoder<'a> {
             self.level -= 1;
             result?;
         }
-        self.leave_marker(marker);
+        self.leave_marker(o, marker);
         if !first {
             self.newline(self.level);
         }
         self.out.push(b'}');
-        drop(keep);
         Ok(())
     }
 }
@@ -748,8 +824,9 @@ pub(super) fn dumps_impl<'a>(
         item_sep,
         key_sep,
         default,
-        markers: Vec::new(),
-        deep_markers: HashSet::new(),
+        markers: [0; MARKER_SCAN],
+        n_markers: 0,
+        deep_markers: None,
         surrogates: false,
         max_depth: MAX_DEPTH.load(Ordering::Relaxed),
         depth: 0,

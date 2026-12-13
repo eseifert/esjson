@@ -47,23 +47,41 @@ thread_local! {
         const { core::cell::Cell::new(None) };
 }
 
+/// Up to 8 bytes of `s` as an integer, for hashing only (not injective):
+/// fixed-size, possibly overlapping loads instead of a variable-length copy.
 #[inline(always)]
 fn load8(s: &[u8]) -> u64 {
-    let mut w = [0u8; 8];
-    let n = s.len().min(8);
-    w[..n].copy_from_slice(&s[..n]);
-    u64::from_le_bytes(w)
+    let n = s.len();
+    if n >= 8 {
+        let mut w = [0u8; 8];
+        w.copy_from_slice(&s[..8]);
+        u64::from_le_bytes(w)
+    } else if n >= 4 {
+        let mut lo = [0u8; 4];
+        let mut hi = [0u8; 4];
+        lo.copy_from_slice(&s[..4]);
+        hi.copy_from_slice(&s[n - 4..]);
+        u64::from(u32::from_le_bytes(lo)) | (u64::from(u32::from_le_bytes(hi)) << 32)
+    } else if n > 0 {
+        u64::from(s[0]) | (u64::from(s[n / 2]) << 8) | (u64::from(s[n - 1]) << 16)
+    } else {
+        0
+    }
 }
 
 impl KeyCache {
+    /// Mixes the first and last 8 bytes and the length; only used to pick
+    /// a slot and to skip comparisons (correctness never depends on it).
     #[inline(always)]
-    fn slot(s: &[u8]) -> usize {
-        // Mixes the first and last 8 bytes and the length; only used to pick
-        // a slot (correctness never depends on it).
+    fn hash(s: &[u8]) -> u64 {
         let a = load8(s);
         let b = load8(&s[s.len().saturating_sub(8)..]);
-        let h = (a ^ b.rotate_left(29) ^ (s.len() as u64)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        (h >> 54) as usize & (KEY_CACHE_SLOTS - 1)
+        (a ^ b.rotate_left(29) ^ (s.len() as u64)).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+    }
+
+    #[inline(always)]
+    fn slot(s: &[u8]) -> usize {
+        (Self::hash(s) >> 54) as usize & (KEY_CACHE_SLOTS - 1)
     }
 
     #[inline]
@@ -121,27 +139,33 @@ impl KeyCache {
 /// allocating them for every document. It holds at most
 /// `KEY_CACHE_SLOTS` strings of at most `KEY_CACHE_MAX_LEN` bytes.
 ///
-/// It is only used while parsing without hooks with the GC paused: no
-/// Python code can run during such a parse, so the GIL is never released
-/// while the mutex is held (it is taken with `try_lock` regardless). The
-/// Python package clears it at interpreter exit; entries from an earlier
-/// interpreter (embedding: `Py_Finalize` + `Py_Initialize`) are recognized
-/// by their generation and never touched.
+/// It is only used for parses without user hooks on GIL builds, and the
+/// mutex is taken with `try_lock`: if Python code runs during a parse (a
+/// finalizer started by a GC pass) and calls `loads` again, or another
+/// thread does while the GIL is released, that call cannot get the lock
+/// and uses its per-call cache — no blocking, no shared mutation. The
+/// Python package clears the cache at interpreter exit; entries from an
+/// earlier interpreter (embedding: `Py_Finalize` + `Py_Initialize`) are
+/// recognized by their generation and never touched.
 struct GlobalKeys {
     slots: Vec<GlobalSlot>,
     /// Interpreter generation, refreshed whenever the lock is taken.
     generation: u32,
 }
 
+/// Inputs from this size on pause the cyclic GC while being parsed.
+const GC_PAUSE_MIN_INPUT: usize = 4096;
+
 /// Inputs up to this size use the process-wide key cache.
 const GLOBAL_KEYS_MAX_INPUT: usize = 64 * 1024;
 
+/// 24 bytes per slot; a hit is verified against the cached object's own
+/// UTF-8 bytes (full comparison).
 #[derive(Clone, Copy)]
 struct GlobalSlot {
+    hash: u64,
     obj: Obj,
     generation: u32,
-    len: u8,
-    bytes: [u8; KEY_CACHE_MAX_LEN],
 }
 
 // SAFETY: only accessed under the mutex, with the GIL held.
@@ -156,15 +180,24 @@ pub(super) static GLOBAL_KEYS_ENABLED: core::sync::atomic::AtomicBool = core::sy
 impl GlobalKeys {
     fn get_or_create(&mut self, a: &Api, s: &[u8]) -> PyResult<PyRef> {
         if self.slots.len() != KEY_CACHE_SLOTS {
-            let empty = GlobalSlot { obj: core::ptr::null_mut(), generation: 0, len: 0, bytes: [0; KEY_CACHE_MAX_LEN] };
+            let empty = GlobalSlot { hash: 0, obj: core::ptr::null_mut(), generation: 0 };
             self.slots = vec![empty; KEY_CACHE_SLOTS];
         }
         let generation = self.generation;
-        let slot = &mut self.slots[KeyCache::slot(s)];
+        let hash = KeyCache::hash(s);
+        let slot = &mut self.slots[(hash >> 54) as usize & (KEY_CACHE_SLOTS - 1)];
         let live = !slot.obj.is_null() && slot.generation == generation;
-        if live && slot.len as usize == s.len() && &slot.bytes[..s.len()] == s {
-            // SAFETY: the cache holds a strong reference to `obj`.
-            return Ok(unsafe { PyRef::borrowed(a, slot.obj) });
+        if live && slot.hash == hash {
+            // Full comparison against the cached string's own bytes.
+            // SAFETY: the cache holds a strong reference to an exact str.
+            let same = match unsafe { fast_or_utf8(a, slot.obj) } {
+                Some(bytes) => bytes == s,
+                None => false,
+            };
+            if same {
+                // SAFETY: as above.
+                return Ok(unsafe { PyRef::borrowed(a, slot.obj) });
+            }
         }
         let k = str_from(a, s, false)?;
         if live {
@@ -174,10 +207,7 @@ impl GlobalKeys {
         }
         // SAFETY: `k` is valid; the cache keeps its own reference.
         unsafe { (a.incref)(k.as_ptr()) };
-        slot.obj = k.as_ptr();
-        slot.generation = generation;
-        slot.len = s.len() as u8;
-        slot.bytes[..s.len()].copy_from_slice(s);
+        *slot = GlobalSlot { hash, obj: k.as_ptr(), generation };
         Ok(k)
     }
 
@@ -191,6 +221,30 @@ impl GlobalKeys {
             slot.obj = core::ptr::null_mut();
         }
     }
+}
+
+/// The UTF-8 bytes of a cached key: directly for compact ASCII strings,
+/// else through `PyUnicode_AsUTF8AndSize` (cached in the object).
+///
+/// # Safety
+/// `o` is a live exact str; the slice must not outlive it.
+unsafe fn fast_or_utf8<'a>(a: &Api, o: Obj) -> Option<&'a [u8]> {
+    if a.layout.has(super::fast::LAYOUT_STR) {
+        // SAFETY: forwarded caller guarantee.
+        if let Some(b) = unsafe { super::fast::ascii_str(&a.layout, o) } {
+            return Some(b);
+        }
+    }
+    let mut n: Ssize = 0;
+    // SAFETY: exact str; the UTF-8 buffer is owned by the object.
+    let p = unsafe { (a.unicode_as_utf8_and_size)(o, &mut n) };
+    if p.is_null() {
+        // SAFETY: GIL held; a lookup failure only means "no hit".
+        unsafe { (a.err_clear)() };
+        return None;
+    }
+    // SAFETY: pointer/length from CPython, owned by `o`.
+    Some(unsafe { core::slice::from_raw_parts(p.cast::<u8>(), n as usize) })
 }
 
 /// Releases the process-wide key cache (called at interpreter exit and by
@@ -416,9 +470,18 @@ impl<'a> Sink for PySink<'a> {
         // drained elements are dropped (released) if anything fails.
         unsafe {
             let list = PyRef::owned((self.a.list_new)(n as Ssize))?;
-            for (i, v) in self.values.drain(start..).enumerate() {
-                if (self.a.list_set_item)(list.as_ptr(), i as Ssize, v.into_raw()) != 0 {
-                    return Err(PyErrSet);
+            let l = &self.a.layout;
+            if l.has(super::fast::LAYOUT_LIST) {
+                // The list is new and unshared: fill its slots directly
+                // (PyList_SET_ITEM), stealing the references.
+                for (i, v) in self.values.drain(start..).enumerate() {
+                    super::fast::list_store(l, list.as_ptr(), i as Ssize, v.into_raw());
+                }
+            } else {
+                for (i, v) in self.values.drain(start..).enumerate() {
+                    if (self.a.list_set_item)(list.as_ptr(), i as Ssize, v.into_raw()) != 0 {
+                        return Err(PyErrSet);
+                    }
                 }
             }
             if let Some(h) = self.hooks.array_hook {
@@ -547,12 +610,14 @@ pub(super) fn loads_impl(a: &Api, s: Obj, flags: u32, hooks: Obj) -> PyResult<Py
     // parsing — only when no user code can run meanwhile (no hooks) and the
     // GIL guarantees no other thread can observe or change the GC state
     // between disable and restore (not on free-threaded builds).
-    let pause_gc = hooks.is_none() && a.flags & FLAG_FREE_THREADED == 0;
+    let no_user_code = hooks.is_none() && a.flags & FLAG_FREE_THREADED == 0;
+    // Tiny documents allocate too little to trigger a collection.
+    let pause_gc = no_user_code && bytes.len() >= GC_PAUSE_MIN_INPUT;
     // The same condition makes the process-wide key cache safe to use (see
     // `GlobalKeys`).
     // Large documents repeat their keys anyway (the per-call cache catches
     // that); the shared cache pays off for many small documents.
-    if pause_gc && bytes.len() <= GLOBAL_KEYS_MAX_INPUT && GLOBAL_KEYS_ENABLED.load(Ordering::Relaxed) {
+    if no_user_code && bytes.len() <= GLOBAL_KEYS_MAX_INPUT && GLOBAL_KEYS_ENABLED.load(Ordering::Relaxed) {
         sink.global_keys = GLOBAL_KEYS.try_lock().ok();
         if let Some(g) = sink.global_keys.as_mut() {
             g.generation = super::api::generation();

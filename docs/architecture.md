@@ -68,6 +68,20 @@ Reference discipline: exact `str`/`int`/`float`/`bool`/`None` children are writt
 
 Strings are escaped by `esjson_core::escape` (word-at-a-time scanning; long runs of escapes such as CJK text under `ensure_ascii=True` are handled in a tight loop). Floats use Ryu (shortest round-trip, closest to the exact value — the same digits as CPython's `repr`) and a fast path that copies Ryu's output when it already matches `repr`'s layout.
 
+## Fast paths: verified object layouts
+
+Calling a C-API function for every list item, number and string costs more than the work itself on small values. C extensions avoid that by reading a few object fields directly through CPython's headers; esjson, which has no headers, does the same with offsets that `_native.py` derives from the running interpreter's version and **verifies on sample objects at import** (`_probe_layout`):
+
+| fast path | fields | used for |
+|---|---|---|
+| list | `ob_size`, `ob_item` | iterating exact lists in `dumps` (GIL builds), filling new lists in `loads` |
+| tuple | `ob_size`, inline items (`ob_hash` precedes them since 3.14) | iterating exact tuples |
+| float | `ob_fval` | encoding exact floats |
+| str | length, the `compact`/`ascii` state bits, inline ASCII data | encoding compact ASCII strings and creating new ones (`PyUnicode_New` + copy) |
+| int | one 30-bit digit after `lv_tag` (3.12+) or the signed `ob_size` (before) | encoding exact ints below 2³⁰ |
+
+Only the layout expected for the running version is checked (no probing beyond object bounds); a fast path whose layout does not verify on every sample stays disabled and the C-API function is used. Reads only happen on objects of a checked exact type; the only write fills a list that was just created and is not yet visible to anyone. On free-threaded builds, lists are still read through `PyList_GetItemRef` (other threads may resize them). `ESJSON_NO_FASTPATH=1` (ignored under `-E`/`-I`) disables all fast paths; CI runs the test-suite both ways.
+
 ## Matching the installed stdlib
 
 Behaviour of the stdlib `json` changes between versions *and patch releases*. Instead of hard-coding version checks, `_native.py` and `__init__.py` probe the installed stdlib at import time:

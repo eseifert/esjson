@@ -20,6 +20,7 @@ Goals, in order: no memory-safety violation; never accept or produce something t
 * `unsafe` is confined to the FFI layer (`esjson-capi`): the public C API (`src/lib.rs`, pointer/length validation) and the CPython bridge (`src/python/`). Every `unsafe` block carries a `SAFETY:` comment (enforced by `clippy::undocumented_unsafe_blocks`).
 * CPython references are owned by an RAII type (`PyRef`) that releases them on every path, including errors and panics.
 * Borrowed references are used only where no Python code can run before the last use; anything else is converted to an owned reference first.
+* Fast paths read a few object fields directly (list items, float value, compact ASCII `str` data, small `int` value) instead of calling C-API functions. Their offsets are verified on the running interpreter at import, only the layout expected for that CPython version is checked, every read follows an exact type check, and any mismatch disables the fast path (see [architecture.md](architecture.md#fast-paths-verified-object-layouts)). `ESJSON_NO_FASTPATH=1` turns them off; CI runs the tests both ways.
 * Panics never cross the C boundary: every exported function that does real work runs under `catch_unwind` (a panic becomes `ESJSON_E_INTERNAL` / `SystemError`); for the trivial accessors, Rust guarantees that a panic reaching an `extern "C"` boundary aborts instead of unwinding (they only use non-panicking, checked lookups).
 * Release builds keep integer-overflow checks enabled (`overflow-checks = true`).
 * Inputs are only borrowed from immutable objects (`str`, `bytes`) kept alive by the caller; `bytearray` input is copied before parsing, so a hook cannot resize the buffer under the parser.
@@ -53,7 +54,7 @@ esjson accepts exactly what `json.loads` accepts and produces exactly what `json
 * `cargo test` (core and C API), Miri on the core in CI.
 * C API tests compiled with AddressSanitizer and UndefinedBehaviorSanitizer (`tests/c/run.sh`).
 * Fuzzing with cargo-fuzz/libFuzzer (`fuzz/`): parser (with every option combination), serialize→parse fixed points, streaming writer state machine, float formatting/parsing against std. CI runs a smoke pass on every change.
-* Python tests on CPython 3.10–3.15 including free-threaded builds, on Linux, macOS and Windows, plus CPython's own `test_json` suite run against esjson (`tests/cpython/run_test_json.py`).
+* Python tests on CPython 3.10–3.15 including free-threaded builds, on Linux, macOS and Windows, with and without the layout fast paths, plus CPython's own `test_json` suite run against esjson (`tests/cpython/run_test_json.py`).
 
 ### Library loading
 

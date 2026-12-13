@@ -183,3 +183,19 @@ def test_process_wide_key_cache():
         assert next(iter(c)) == "some_key"
     finally:
         esjson.set_key_cache(old)
+
+
+@pytest.mark.skipif(not esjson.NATIVE, reason="native backend")
+def test_fast_path_layouts_verified_and_switchable():
+    from esjson import _native as n
+
+    layout = n._probe_layout(n._ob_type_offset())
+    expected = n.LAYOUT_LIST | n.LAYOUT_TUPLE | n.LAYOUT_FLOAT | n.LAYOUT_STR | n.LAYOUT_INT
+    if sys.version_info >= (3, 12):
+        expected |= n.LAYOUT_INT_TAG
+    assert layout["flags"] == expected, layout
+    # ESJSON_NO_FASTPATH=1 disables them (the test-suite runs both ways in CI).
+    code = "import esjson; print(esjson.dumps({'a': [1, 2.5, 'x', (None,)]}), esjson.loads('[\"ab\", [1]]'))"
+    env = dict(os.environ, ESJSON_NO_FASTPATH="1", PYTHONPATH=os.pathsep.join(sys.path))
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, check=True)
+    assert out.stdout.strip() == "{\"a\": [1, 2.5, \"x\", [null]]} ['ab', [1]]"

@@ -22,7 +22,7 @@ pub type Obj = *mut PyObject;
 pub type Ssize = isize;
 
 /// Version of the table layout; bump on any change to [`RawApi`].
-pub const ABI_VERSION: u32 = 5;
+pub const ABI_VERSION: u32 = 6;
 
 /// Flag: free-threaded CPython build (no GIL); containers are snapshotted
 /// before iteration in `dumps`.
@@ -69,6 +69,21 @@ macro_rules! api_table {
             /// `PyCriticalSection_Begin`/`End` (required on free-threaded builds).
             pub cs_begin: Option<unsafe extern "C" fn(*mut c_void, Obj)>,
             pub cs_end: Option<unsafe extern "C" fn(*mut c_void)>,
+            /// `PyUnicode_New` (used with `LAYOUT_STR`).
+            pub unicode_new: Option<unsafe extern "C" fn(Ssize, u32) -> Obj>,
+            pub layout_flags: u32,
+            pub str_ascii_mask: u32,
+            pub str_compact_mask: u32,
+            pub _pad: u32,
+            pub var_size: Ssize,
+            pub list_items: Ssize,
+            pub tuple_items: Ssize,
+            pub float_value: Ssize,
+            pub str_length: Ssize,
+            pub str_state: Ssize,
+            pub str_ascii_data: Ssize,
+            pub int_tag: Ssize,
+            pub int_digit: Ssize,
             $( pub $field: Option<unsafe extern "C" fn($($arg),*) $(-> $ret)?>, )*
         }
 
@@ -98,6 +113,9 @@ macro_rules! api_table {
             /// `PyCriticalSection_Begin`/`End` (required on free-threaded builds).
             pub cs_begin: Option<unsafe extern "C" fn(*mut c_void, Obj)>,
             pub cs_end: Option<unsafe extern "C" fn(*mut c_void)>,
+            pub unicode_new: Option<unsafe extern "C" fn(Ssize, u32) -> Obj>,
+            /// Verified object layout for the fast paths (see `fast.rs`).
+            pub layout: super::fast::Layout,
             $( pub $field: unsafe extern "C" fn($($arg),*) $(-> $ret)?, )*
         }
 
@@ -140,6 +158,8 @@ macro_rules! api_table {
                     frozendict_type: raw.frozendict_type,
                     cs_begin: raw.cs_begin,
                     cs_end: raw.cs_end,
+                    unicode_new: raw.unicode_new,
+                    layout: super::fast::Layout::from_raw(raw),
                     $( $field: raw.$field?, )*
                 })
             }

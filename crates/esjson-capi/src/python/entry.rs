@@ -75,9 +75,19 @@ fn forward(a: &Api, module: Obj, attr: &core::ffi::CStr, call: &Call<'_>) -> PyR
     PyRef::owned(unsafe { (a.object_call)(f, args.as_ptr(), kw) })
 }
 
-fn name_of(a: &Api, o: Obj) -> Option<Vec<u8>> {
-    // SAFETY: kwnames items are str objects.
-    unsafe { str_data(a, o) }.ok().map(|d| d.bytes().to_vec())
+fn name_is_loads_option(a: &Api, o: Obj) -> bool {
+    // SAFETY: kwnames items are str objects kept alive by the call.
+    let Ok(d) = (unsafe { str_data(a, o) }) else { return false };
+    matches!(
+        d.bytes(),
+        b"cls"
+            | b"object_hook"
+            | b"parse_float"
+            | b"parse_int"
+            | b"parse_constant"
+            | b"object_pairs_hook"
+            | b"array_hook"
+    )
 }
 
 /// `o` is an instance of `exact` or of a subclass (identified by its
@@ -124,21 +134,7 @@ pub(super) unsafe extern "C" fn loads_entry(slf: Obj, args: *const Obj, nargs: S
         // SAFETY: vectorcall arguments.
         let call = unsafe { call_args(a, args, nargs, kwnames) };
         let native = call.pos.len() == 1
-            && call.names.iter().zip(call.values).all(|(&k, &v)| {
-                v == a.none
-                    && name_of(a, k).is_some_and(|n| {
-                        matches!(
-                            &n[..],
-                            b"cls"
-                                | b"object_hook"
-                                | b"parse_float"
-                                | b"parse_int"
-                                | b"parse_constant"
-                                | b"object_pairs_hook"
-                                | b"array_hook"
-                        )
-                    })
-            });
+            && call.names.iter().zip(call.values).all(|(&k, &v)| v == a.none && name_is_loads_option(a, k));
         if native {
             match super::loads::loads_impl(a, call.pos[0], super::loads::LOAD_STRICT, core::ptr::null_mut()) {
                 Ok(v) => return Ok(v),
@@ -155,32 +151,51 @@ pub(super) unsafe extern "C" fn loads_entry(slf: Obj, args: *const Obj, nargs: S
     })
 }
 
+/// A separator/indent: a constant or the bytes of an argument `str`.
+enum Bytes {
+    Static(&'static [u8]),
+    Owned(Vec<u8>),
+    Str(super::StrData),
+}
+
+impl Bytes {
+    fn get(&self) -> &[u8] {
+        match self {
+            Bytes::Static(b) => b,
+            Bytes::Owned(v) => v,
+            Bytes::Str(d) => d.bytes(),
+        }
+    }
+}
+
 /// Options of a native `dumps`/`dumpb` call.
 struct DumpArgs {
     flags: u32,
-    indent: Option<Vec<u8>>,
-    item_sep: Vec<u8>,
-    key_sep: Vec<u8>,
+    indent: Option<Bytes>,
+    item_sep: Bytes,
+    key_sep: Bytes,
     default: Obj,
 }
 
 /// Parses the keyword arguments of `dumps`/`dumpb`; None means "use the
-/// Python implementation".
+/// Python implementation". The returned strings borrow the call's
+/// arguments, which CPython keeps alive for the duration of the call.
 fn dump_args(a: &Api, call: &Call<'_>, base_flags: u32) -> PyResult<Option<DumpArgs>> {
     use super::dumps::{D_ALLOW_NAN, D_ASCII, D_CHECK_CIRCULAR, D_SKIPKEYS, D_SORT_KEYS};
     if call.pos.len() != 1 {
         return Ok(None);
     }
     let mut flags = base_flags | D_ASCII | D_ALLOW_NAN | D_CHECK_CIRCULAR;
-    let mut indent: Option<Vec<u8>> = None;
-    let mut separators = None;
+    let mut indent: Option<Bytes> = None;
+    let mut separators: Option<(Bytes, Bytes)> = None;
     let mut default = a.none;
     for (&k, &v) in call.names.iter().zip(call.values) {
-        let Some(name) = name_of(a, k) else { return Ok(None) };
+        // SAFETY: kwnames items are str objects kept alive by the call.
+        let Ok(name) = (unsafe { str_data(a, k) }) else { return Ok(None) };
         let set = |flags: &mut u32, bit: u32, on: bool| {
             if on { *flags |= bit } else { *flags &= !bit }
         };
-        match &name[..] {
+        match name.bytes() {
             b"skipkeys" => set(&mut flags, D_SKIPKEYS, truthy(a, v)?),
             b"ensure_ascii" => set(&mut flags, D_ASCII, truthy(a, v)?),
             b"check_circular" => set(&mut flags, D_CHECK_CIRCULAR, truthy(a, v)?),
@@ -192,8 +207,8 @@ fn dump_args(a: &Api, call: &Call<'_>, base_flags: u32) -> PyResult<Option<DumpA
                 if v == a.none {
                     indent = None;
                 } else if is_str(a, v) {
-                    // SAFETY: str instance.
-                    indent = Some(unsafe { str_data(a, v) }?.bytes().to_vec());
+                    // SAFETY: str instance kept alive by the call.
+                    indent = Some(Bytes::Str(unsafe { str_data(a, v) }?));
                 } else {
                     if !has_type(a, v, a.int_type, TPFLAGS_LONG_SUBCLASS) {
                         return Ok(None);
@@ -204,7 +219,7 @@ fn dump_args(a: &Api, call: &Call<'_>, base_flags: u32) -> PyResult<Option<DumpA
                     if overflow != 0 || n > MAX_NATIVE_INDENT {
                         return Ok(None);
                     }
-                    indent = Some(vec![b' '; n.max(0) as usize]); // ' ' * n
+                    indent = Some(Bytes::Owned(vec![b' '; n.max(0) as usize])); // ' ' * n
                 }
             }
             b"separators" => {
@@ -219,19 +234,21 @@ fn dump_args(a: &Api, call: &Call<'_>, base_flags: u32) -> PyResult<Option<DumpA
                 if unsafe { (a.tuple_size)(v) } != 2 {
                     return Ok(None);
                 }
-                // SAFETY: 2-tuple.
+                // SAFETY: 2-tuple, kept alive by the call.
                 let (i, k) = unsafe { ((a.tuple_get_item)(v, 0), (a.tuple_get_item)(v, 1)) };
                 if !is_str(a, i) || !is_str(a, k) {
                     return Ok(None);
                 }
-                // SAFETY: str instances.
-                separators = Some(unsafe { (str_data(a, i)?.bytes().to_vec(), str_data(a, k)?.bytes().to_vec()) });
+                // SAFETY: str instances kept alive by the tuple.
+                separators = Some(unsafe { (Bytes::Str(str_data(a, i)?), Bytes::Str(str_data(a, k)?)) });
             }
             _ => return Ok(None),
         }
     }
-    let (item_sep, key_sep) = separators.unwrap_or_else(|| {
-        if indent.is_some() { (b",".to_vec(), b": ".to_vec()) } else { (b", ".to_vec(), b": ".to_vec()) }
+    let (item_sep, key_sep) = separators.unwrap_or(if indent.is_some() {
+        (Bytes::Static(b","), Bytes::Static(b": "))
+    } else {
+        (Bytes::Static(b", "), Bytes::Static(b": "))
     });
     Ok(Some(DumpArgs { flags, indent, item_sep, key_sep, default }))
 }
@@ -246,9 +263,9 @@ fn dump_entry(slf: Obj, args: *const Obj, nargs: Ssize, kwnames: Obj, base_flags
                 a,
                 call.pos[0],
                 d.flags,
-                d.indent.as_deref(),
-                &d.item_sep,
-                &d.key_sep,
+                d.indent.as_ref().map(Bytes::get),
+                d.item_sep.get(),
+                d.key_sep.get(),
                 d.default,
             ),
             None => forward(a, slf, fallback, &call),
