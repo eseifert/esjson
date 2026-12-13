@@ -596,11 +596,13 @@ impl<'a> Sink for PySink<'a> {
 /// The document of a `str`/`bytes` argument.
 enum Input<'s> {
     /// UTF-8 (or, with `wtf8`, WTF-8) bytes; `skip` bytes at the start (a
-    /// UTF-8 BOM of a bytes input) are not part of the document.
+    /// UTF-8 BOM of a bytes input) are not part of the document. Unless
+    /// `checked`, the bytes have not been validated yet (see [`loads_impl`]).
     Utf8 {
         data: super::StrData,
         skip: usize,
         wtf8: bool,
+        checked: bool,
     },
     /// The code units of a compact non-ASCII `str` (`LAYOUT_STR_KINDS`),
     /// parsed without converting them to UTF-8.
@@ -624,11 +626,12 @@ impl Input<'_> {
 /// Classifies and borrows the input, mirroring `json.loads` preprocessing.
 /// Anything unusual (non-UTF-8 encodings, invalid UTF-8, other types) is
 /// signalled as a fallback so the Python layer can reproduce the stdlib
-/// behaviour (including its exact exceptions).
+/// behaviour (including its exact exceptions). With `lazy`, bytes input is
+/// not validated as UTF-8 here (`checked: false`).
 ///
 /// # Safety
 /// `s` is a live object that outlives `'s`.
-unsafe fn input_of<'s>(a: &Api, s: Obj) -> PyResult<Input<'s>> {
+unsafe fn input_of<'s>(a: &Api, s: Obj, lazy: bool) -> PyResult<Input<'s>> {
     // SAFETY: caller passes a live object.
     let t = unsafe { type_of(a, s) };
     if t == a.str_type {
@@ -640,7 +643,7 @@ unsafe fn input_of<'s>(a: &Api, s: Obj) -> PyResult<Input<'s>> {
             match view {
                 Some(StrView::Ascii(b)) => {
                     let data = super::StrData { ptr: b.as_ptr(), len: b.len(), _keep: None, surrogates: false };
-                    return Ok(Input::Utf8 { data, skip: 0, wtf8: false });
+                    return Ok(Input::Utf8 { data, skip: 0, wtf8: false, checked: true });
                 }
                 Some(StrView::Ucs1(u)) => return Ok(Input::Latin1(u)),
                 Some(StrView::Ucs2(u)) if u.first() != Some(&0xFEFF) => return Ok(Input::Ucs2(u)),
@@ -655,7 +658,7 @@ unsafe fn input_of<'s>(a: &Api, s: Obj) -> PyResult<Input<'s>> {
             return Err(signal(a, SIG_BOM, 0, 0));
         }
         let wtf8 = data.surrogates;
-        return Ok(Input::Utf8 { data, skip: 0, wtf8 });
+        return Ok(Input::Utf8 { data, skip: 0, wtf8, checked: true });
     }
     if t == a.bytes_type {
         // SAFETY: exact bytes object: immutable for its lifetime.
@@ -675,12 +678,15 @@ unsafe fn input_of<'s>(a: &Api, s: Obj) -> PyResult<Input<'s>> {
             return Err(signal(a, SIG_FALLBACK, 0, 0));
         }
         let skip = if b.starts_with(b"\xEF\xBB\xBF") { 3 } else { 0 };
+        if lazy {
+            return Ok(Input::Utf8 { data, skip, wtf8: false, checked: false });
+        }
         let wtf8 = match validate_wtf8(&b[skip..]) {
             Ok(w) => w,
             // Let the stdlib raise its exact UnicodeDecodeError.
             Err(_) => return Err(signal(a, SIG_FALLBACK, 0, 0)),
         };
-        return Ok(Input::Utf8 { data, skip, wtf8 });
+        return Ok(Input::Utf8 { data, skip, wtf8, checked: true });
     }
     Err(signal(a, SIG_FALLBACK, 0, 0))
 }
@@ -714,11 +720,57 @@ fn units_error(a: &Api, e: esjson_core::ParseError) -> PyErrSet {
     signal(a, e.code.as_u32(), e.pos, e.alt_pos)
 }
 
+/// `json.loads` decodes `bytes` input completely (UTF-8 with
+/// `surrogatepass`) before parsing. Without hooks, esjson parses the bytes
+/// unvalidated instead and lets the strings check themselves: structural
+/// characters, numbers and literals are ASCII (any other byte there is a
+/// syntax error), and every string is created by CPython's strict UTF-8
+/// decoder, the ASCII fast path, or a key-cache hit (equal to the bytes of an
+/// existing `str`). Validating the whole input first took up to a third of
+/// the time for non-ASCII text. When parsing fails for any reason, the whole
+/// input is validated after all, so the outcome stays the stdlib's:
+///
+/// * invalid UTF-8: fallback, the stdlib raises its `UnicodeDecodeError`;
+/// * encoded surrogates (rejected by the strict decoder): parse again as
+///   WTF-8 (nothing observable happened: no hooks, no other Python code);
+/// * valid UTF-8: the error stands.
 pub(super) fn loads_impl(a: &Api, s: Obj, flags: u32, hooks: Obj) -> PyResult<PyRef> {
     // SAFETY: `s` and `hooks` are live objects passed by ctypes.
     let hooks = unsafe { Hooks::from_tuple(a, hooks) }?;
     // SAFETY: as above; `s` outlives this call.
-    let input = unsafe { input_of(a, s) }?;
+    let mut input = unsafe { input_of(a, s, hooks.is_none()) }?;
+    let mut r = parse_input(a, &input, flags, hooks);
+    if let (Err(_), Input::Utf8 { data, skip, wtf8, checked: checked @ false }) = (&r, &mut input) {
+        match validate_wtf8(&data.bytes()[*skip..]) {
+            Ok(false) => {}
+            Ok(true) => {
+                // SAFETY: GIL held; drops the UnicodeDecodeError of a
+                // surrogate (if that was the error).
+                unsafe { (a.err_clear)() };
+                (*wtf8, *checked) = (true, true);
+                r = parse_input(a, &input, flags, hooks);
+            }
+            Err(_) => {
+                // SAFETY: GIL held; the stdlib raises its own exception.
+                unsafe { (a.err_clear)() };
+                return Err(signal(a, SIG_FALLBACK, 0, 0));
+            }
+        }
+    }
+    match r {
+        Ok(v) => Ok(v),
+        Err(Error::Sink(e)) => Err(e),
+        // UTF-8 input reports byte offsets (converted to characters);
+        // code-unit input reports character indices.
+        Err(Error::Parse(e)) => Err(match &input {
+            Input::Utf8 { data, skip, .. } => parse_error(a, &data.bytes()[*skip..], e),
+            _ => units_error(a, e),
+        }),
+    }
+}
+
+/// Parses `input` with a new sink; errors are converted by the caller.
+fn parse_input(a: &Api, input: &Input<'_>, flags: u32, hooks: Hooks) -> Result<PyRef, Error<PyErrSet>> {
     let len = input.len();
     let mut sink = PySink::new(a, hooks);
     // Building many containers triggers cyclic-GC passes that cannot find
@@ -742,16 +794,13 @@ pub(super) fn loads_impl(a: &Api, s: Obj, flags: u32, hooks: Obj) -> PyResult<Py
     // SAFETY: GIL held.
     let was_enabled = pause_gc && unsafe { (a.gc_disable)() } != 0;
     let opts = options(flags, false);
-    // UTF-8 input reports byte offsets (converted to characters below);
-    // code-unit input reports character indices.
-    let (r, utf8) = match &input {
-        Input::Utf8 { data, skip, wtf8 } => {
-            let bytes = &data.bytes()[*skip..];
-            (parse::parse(bytes, &ParseOptions { input_is_wtf8: *wtf8, ..opts }, &mut sink), Some(bytes))
+    let r = match input {
+        Input::Utf8 { data, skip, wtf8, .. } => {
+            parse::parse(&data.bytes()[*skip..], &ParseOptions { input_is_wtf8: *wtf8, ..opts }, &mut sink)
         }
-        Input::Latin1(u) => (parse::parse_units(u, &opts, &mut sink), None),
-        Input::Ucs2(u) => (parse::parse_units(u, &opts, &mut sink), None),
-        Input::Ucs4(u) => (parse::parse_units(u, &opts, &mut sink), None),
+        Input::Latin1(u) => parse::parse_units(u, &opts, &mut sink),
+        Input::Ucs2(u) => parse::parse_units(u, &opts, &mut sink),
+        Input::Ucs4(u) => parse::parse_units(u, &opts, &mut sink),
     };
     // Release the process-wide cache before anything else can run.
     drop(sink.global_keys.take());
@@ -759,14 +808,7 @@ pub(super) fn loads_impl(a: &Api, s: Obj, flags: u32, hooks: Obj) -> PyResult<Py
         // SAFETY: GIL held; restores the state found above.
         unsafe { (a.gc_enable)() };
     }
-    match r {
-        Ok(v) => Ok(v),
-        Err(Error::Sink(e)) => Err(e),
-        Err(Error::Parse(e)) => Err(match utf8 {
-            Some(bytes) => parse_error(a, bytes, e),
-            None => units_error(a, e),
-        }),
-    }
+    r
 }
 
 /// `loads_default(s)` (METH_O): `json.loads(s)` with stdlib defaults.

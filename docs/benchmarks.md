@@ -259,6 +259,10 @@ Rank by median time in each case (1 = fastest; the other esjson variant is not c
 - Writing `dumps` output directly into the final object (halves peak memory, saves a copy).
 - Lower per-item overhead in the encoder (dict iteration, nested containers, floats), where it executes 1.6–1.9× as many instructions as orjson.
 
+Measured and kept since the published run (`perf stat`, CPU 5, median of 5 runs, cycles per call against 0.2.0):
+
+- `loads(bytes)` checks UTF-8 only while creating strings (CPython's decoder checks them anyway) instead of in a separate pass over the whole input first: `unicode` 33% fewer cycles (27% fewer instructions), `twitter` 5%, `citm_catalog` 3%, `canada` and `small` 2%, `records` 0.4%.
+
 Measured and rejected:
 
 - Presized dicts: building each object's dict at its final size from buffered members. `_PyDict_NewPresized` creates a general key table, larger than the stdlib's str-only one (visible in `sys.getsizeof` and memory use); `_PyDict_FromItems` (3.13+) creates the same dicts, but buffering the members cost more than the saved resizes: twitter 2–6% fewer cycles, citm, records and small 3–6% more (`perf stat`, fixed code alignment). fastsimdjson gets the member counts for free from simdjson's tape; a single-pass parser does not.

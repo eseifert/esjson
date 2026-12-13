@@ -69,6 +69,38 @@ def test_bytes_edge_cases(b, check_loads):
     check_loads(b)
 
 
+# esjson checks the UTF-8 of bytes input only where it builds strings and
+# validates the whole input once parsing fails: errors must still come out in
+# the stdlib's order (UnicodeDecodeError first), and encoded surrogates must
+# still be accepted.
+LAZY_UTF8 = [
+    b"[1,]\xff", b"[1 \xff", b"\xff[1]", b"[\xff]", b"[1, \xff]", b"[\xc3\xa9]", b'["\xc3\xa9\xe2\x82\xac", x]',
+    b'{"\xff": 1}', b'{"a\xc3": 1}', b'{"a": 1}\xff', b'["\xc3\xa9", "\xc3"]', b'["' + b"a" * 100 + b'\xff"]',
+    b'{"\xc3\xa9": 1, "\xc3\xa9": 2, "\xc3": 3}', b'{"\xc3\xa9": 1, "\xc3\xa9\xff": 2}',
+    b'"\\u00e9\xff"', b'"\\ud800\xff"', b'"\xff\\n"', b'"\xed\xa0"', b'"\xed\xa0\x80\xff"',
+    b'{"\xed\xa0\x80": "\xed\xb0\x80"}', b'[' + b'"\xc3\xa9",' * 50 + b'"\xed\xa0\x80"]',
+    b'{"\xed\xa0\x80": 1, "\xed\xa0\x80": 2}', b'["\xed\xa0\x80", ]', b'["\xed\xa0\x80"', b'["\xed\xa0\x80", "\xff"]',
+    b'["\xed\xa0\x80", x]', b'"\\ud83d\xed\xb8\x80"', b'"\xed\xa0\xbd\\ude00"', b'["\xc3\xa9", "\xed\xa0\x80", 1]',
+    b"[" + b"1" * 5000 + b', "\xff"]', b"[" + b"1" * 5000 + b', "\xed\xa0\x80"]', b"[" + b"1" * 5000 + b', "\xc3\xa9"]',
+    b'\xef\xbb\xbf["\xff"]', b'\xef\xbb\xbf["\xc3\xa9", ]', b'\xef\xbb\xbf"\xed\xa0\x80"',
+    b"[" * 2000 + b'"\xff"', b"[" * 500 + b'"\xed\xa0\x80"', b"[" * 200 + b'"\xed\xa0\x80"' + b"]" * 200,
+]
+
+
+@pytest.mark.parametrize("b", LAZY_UTF8)
+def test_bytes_utf8_checked_lazily(b, check_loads):
+    check_loads(b)
+    check_loads(bytearray(b))
+    # Hooks see nothing of an input that is not valid UTF-8.
+    for kw in ("object_hook", "object_pairs_hook", "parse_float", "parse_int", "parse_constant"):
+        calls = []
+        for lib in (json, esjson):
+            seen = []
+            res = outcome(lib.loads, b, **{kw: lambda *a, seen=seen: seen.append(a) or a[0]})
+            calls.append((res[:2], seen))
+        assert calls[0] == calls[1]
+
+
 def test_types_and_strict(check_loads):
     for bad in (None, 1, 1.5, [], memoryview(b"1"), object()):
         check_loads(bad)
