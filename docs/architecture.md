@@ -13,7 +13,7 @@ flowchart TB
     end
     subgraph gCore ["esjson-core (crates/esjson-core, Rust, forbid unsafe_code)"]
         nParse["<b>parse.rs</b><br/>iterative parser, generic<br/>over Sink and code unit"]
-        nNumber["<b>number.rs</b><br/>Eisel–Lemire parsing,<br/>Ryu + Python repr"]
+        nNumber["<b>number.rs</b><br/>Eisel–Lemire parsing,<br/>Schubfach formatting"]
         nEscape["<b>escape.rs</b>, <b>utf8.rs</b><br/>stdlib-identical escaping"]
         nScan["<b>scan.rs</b><br/>SWAR scanners"]
         nDom["<b>dom.rs</b>, <b>writer.rs</b><br/>arena DOM, streaming writer"]
@@ -63,7 +63,7 @@ Errors are reported as `(code, char position)` through a private exception; `__i
 
 Reference discipline: exact `str`/`int`/`float`/`bool`/`None` children are written from borrowed references (their encoding cannot run Python code, so nothing can mutate the container meanwhile); every other child becomes an owned reference before user code can run (the stdlib fixed the same class of bug in gh-142831).
 
-Strings are escaped by `esjson_core::escape` (word-at-a-time scanning; long runs of escapes such as CJK text under `ensure_ascii=True` are handled in a tight loop). Floats use Ryu (shortest round-trip, closest to the exact value — the same digits as CPython's `repr`) and a fast path that copies Ryu's output when it already matches `repr`'s layout.
+Strings are escaped by `esjson_core::escape` (word-at-a-time scanning; long runs of escapes such as CJK text under `ensure_ascii=True` are handled in a tight loop). Floats use Schubfach (R. Giulietti's algorithm, also behind Java's `Double.toString`): it yields the shortest digits that round-trip, closest to the exact value — the same digits as CPython's `repr` — as an integer and an exponent, which are written in `repr`'s layout directly. Tests and the float fuzz target compare it with Ryu.
 
 ## Fast paths: verified object layouts
 

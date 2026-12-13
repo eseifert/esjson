@@ -21,6 +21,7 @@ pub mod escape;
 pub mod format;
 pub mod number;
 pub mod parse;
+mod pow10;
 mod pow5;
 pub mod scan;
 pub mod utf8;

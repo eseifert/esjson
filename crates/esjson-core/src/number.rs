@@ -4,6 +4,10 @@
 //! round-trip digits, `repr` style exponent rules), which is what `json.dumps`
 //! emits.
 
+use crate::pow10::{POW10_128, POW10_MAX, POW10_MIN};
+
+const _: () = assert!(POW10_128.len() as i32 == POW10_MAX - POW10_MIN + 1);
+
 /// Appends the decimal representation of `v`.
 #[inline]
 pub fn write_i64(out: &mut Vec<u8>, v: i64) {
@@ -46,104 +50,214 @@ pub fn write_u64(out: &mut Vec<u8>, mut v: u64) {
 /// written as `NaN`, `Infinity`, `-Infinity` (the tokens `json.dumps` uses
 /// with `allow_nan=True`).
 ///
-/// The digits come from Ryu: the shortest string that round-trips and,
-/// among those, the one closest to the exact binary value — the same digits
-/// as David Gay's `dtoa` mode 0 used by CPython.
+/// The digits are the shortest that round-trip and, among those, the ones
+/// closest to the exact binary value (ties: even last digit) — the same
+/// digits as David Gay's `dtoa` mode 0 used by CPython; see
+/// [`shortest_decimal`]. They are written in `repr`'s layout directly.
 pub fn write_f64_repr(out: &mut Vec<u8>, v: f64) {
     if !v.is_finite() {
         out.extend_from_slice(non_finite_token(v));
         return;
     }
-    let mut buf = ryu::Buffer::new();
-    let s = buf.format_finite(v).as_bytes();
-    // Fast path: Ryu's fixed notation equals Python's for decimal point
-    // positions -3..=16; it differs only for 0.0000ddd (Python switches to
-    // exponent notation one step earlier) and in the exponent format.
-    let unsigned = s.strip_prefix(b"-").unwrap_or(s);
-    if !unsigned.starts_with(b"0.0000") && !s.contains(&b'e') {
-        out.extend_from_slice(s);
-        return;
-    }
-    let (neg, s) = match s.first() {
-        Some(b'-') => (true, &s[1..]),
-        _ => (false, s),
-    };
-    // Ryu prints either "ddd.ddd" or "d.ddde[-]x"; normalise to a digit
-    // string and the position of the decimal point (`decpt`).
-    let e_at = s.iter().position(|&c| c == b'e').unwrap_or(s.len());
-    let (mant, exp_part) = (&s[..e_at], s.get(e_at + 1..).unwrap_or(&[]));
-    let mut exp: i32 = 0;
-    let (eneg, edigits) = match exp_part.first() {
-        Some(b'-') => (true, &exp_part[1..]),
-        _ => (false, exp_part),
-    };
-    for &c in edigits {
-        exp = exp.saturating_mul(10).saturating_add(i32::from(c.wrapping_sub(b'0')));
-    }
-    if eneg {
-        exp = -exp;
-    }
-    let dot = mant.iter().position(|&c| c == b'.').unwrap_or(mant.len());
-    let mut digits = [0u8; 32];
-    let mut nd = 0usize;
-    for &c in mant {
-        if c.is_ascii_digit() && nd < digits.len() {
-            digits[nd] = c;
-            nd += 1;
-        }
-    }
-    let mut decpt = dot as i32 + exp;
-    // Strip leading zeros (e.g. "0.0001") and trailing zeros (e.g. "100.0").
-    let mut start = 0usize;
-    while start + 1 < nd && digits[start] == b'0' {
-        start += 1;
-        decpt -= 1;
-    }
-    let mut end = nd;
-    while end > start + 1 && digits[end - 1] == b'0' {
-        end -= 1;
-    }
-    let digits = &digits[start..end.max(start + 1)];
-    if digits == b"0" {
-        decpt = 1;
-    }
-    if neg {
+    let bits = v.to_bits();
+    if bits >> 63 != 0 {
         out.push(b'-');
     }
-    if decpt <= -4 || decpt > 16 {
-        out.push(digits[0]);
-        if digits.len() > 1 {
-            out.push(b'.');
-            out.extend_from_slice(&digits[1..]);
+    let bits = bits & !(1 << 63);
+    if bits == 0 {
+        out.extend_from_slice(b"0.0");
+        return;
+    }
+    let (mut d, mut e) = shortest_decimal(bits);
+    // Trailing zeros (e.g. 100.0 -> 1 * 10^2): only for integral values in
+    // practice, as the shortest digits of other values end in non-zero.
+    while d % 10 == 0 {
+        d /= 10;
+        e += 1;
+    }
+    // The digits (at most 17) as three chunks (1 + 8 + 8, with leading
+    // zeros) ending at buf[24]; `dig` starts at the first significant digit
+    // and continues with zeros, which the layouts below use as padding.
+    let nd = decimal_len(d);
+    let mut buf = [b'0'; 48];
+    let (top, rest) = (d / 100_000_000, d % 100_000_000);
+    buf[7] = b'0' + (top / 100_000_000) as u8;
+    buf[8..16].copy_from_slice(&eight_digits_ascii((top % 100_000_000) as u32));
+    buf[16..24].copy_from_slice(&eight_digits_ascii(rest as u32));
+    let dig = &buf[24 - nd..];
+    // Position of the decimal point relative to the first digit.
+    let decpt = nd as i32 + e;
+    // Every layout fits in 24 bytes. Writing through a 40-byte window with
+    // fixed-size copies (instead of appending variable-length pieces) avoids
+    // memcpy calls; the longest copy ends at byte 35.
+    let base = out.len();
+    out.extend_from_slice(&[0u8; 40]);
+    let o = &mut out[base..];
+    let len = if !(-4 < decpt && decpt <= 16) {
+        // d[.ddd]e[+-]XX (at least two exponent digits)
+        o[0] = dig[0];
+        let mut n = 1;
+        if nd > 1 {
+            o[1] = b'.';
+            o[2..18].copy_from_slice(&dig[1..17]);
+            n = nd + 1;
         }
-        out.push(b'e');
-        let e = decpt - 1;
-        out.push(if e < 0 { b'-' } else { b'+' });
-        let ea = e.unsigned_abs();
-        if ea < 10 {
-            out.push(b'0');
-        }
-        write_u64(out, u64::from(ea));
-    } else if decpt <= 0 {
-        out.extend_from_slice(b"0.");
-        for _ in 0..(-decpt) {
-            out.push(b'0');
-        }
-        out.extend_from_slice(digits);
-    } else {
-        let d = decpt as usize;
-        if d >= digits.len() {
-            out.extend_from_slice(digits);
-            for _ in digits.len()..d {
-                out.push(b'0');
-            }
-            out.extend_from_slice(b".0");
+        let x = decpt - 1;
+        o[n..n + 2].copy_from_slice(if x < 0 { b"e-" } else { b"e+" });
+        let x = x.unsigned_abs() as usize;
+        if x < 100 {
+            o[n + 2..n + 4].copy_from_slice(&DIGIT_PAIRS[2 * x..2 * x + 2]);
+            n + 4
         } else {
-            out.extend_from_slice(&digits[..d]);
-            out.push(b'.');
-            out.extend_from_slice(&digits[d..]);
+            o[n + 2] = b'0' + (x / 100) as u8;
+            let r = x % 100;
+            o[n + 3..n + 5].copy_from_slice(&DIGIT_PAIRS[2 * r..2 * r + 2]);
+            n + 5
+        }
+    } else if decpt <= 0 {
+        // 0.000ddd
+        let z = (-decpt) as usize;
+        o[..5].copy_from_slice(b"0.000");
+        o[2 + z..2 + z + 17].copy_from_slice(&dig[..17]);
+        2 + z + nd
+    } else if decpt as usize >= nd {
+        // ddd000.0
+        let p = decpt as usize;
+        o[..17].copy_from_slice(&dig[..17]);
+        o[p..p + 2].copy_from_slice(b".0");
+        p + 2
+    } else {
+        // ddd.ddd
+        let p = decpt as usize;
+        o[..17].copy_from_slice(&dig[..17]);
+        o[p] = b'.';
+        o[p + 1..p + 18].copy_from_slice(&dig[p..p + 17]);
+        nd + 1
+    };
+    out.truncate(base + len);
+}
+
+const POW10_U64: [u64; 20] = {
+    let mut t = [1u64; 20];
+    let mut i = 1;
+    while i < 20 {
+        t[i] = t[i - 1] * 10;
+        i += 1;
+    }
+    t
+};
+
+/// Number of decimal digits of `v` (at least 1).
+#[inline(always)]
+fn decimal_len(v: u64) -> usize {
+    // floor(log10(2^bits)) estimate, corrected by one comparison.
+    let bits = 64 - (v | 1).leading_zeros() as usize;
+    let n = (bits * 1233) >> 12;
+    n + usize::from(v >= POW10_U64[n])
+}
+
+/// The eight decimal digits of `v < 10^8` (with leading zeros) as ASCII:
+/// all digits at once with a few multiplications on a 64-bit word (SWAR)
+/// instead of a chain of divisions.
+#[inline(always)]
+fn eight_digits_ascii(v: u32) -> [u8; 8] {
+    // abcdefgh -> lanes (abcd, efgh) of 32 bits.
+    // Lane arithmetic: no lane overflows into the next (checked for every
+    // input by a test), so the operations are written as wrapping ones.
+    let x = u64::from(v / 10_000) | (u64::from(v % 10_000) << 32);
+    // Per lane: n / 100 = (n * 10486) >> 20 for n < 10^4 -> (ab, ef).
+    let y = (x.wrapping_mul(10_486) >> 20) & 0x0000_007F_0000_007F;
+    // (ab | cd << 16, ef | gh << 16): 16-bit lanes ab, cd, ef, gh.
+    let pairs = y | (x.wrapping_sub(y.wrapping_mul(100)) << 16);
+    // Per 16-bit lane: n / 10 = (n * 103) >> 10 for n < 100 -> tens.
+    let tens = (pairs.wrapping_mul(103) >> 10) & 0x000F_000F_000F_000F;
+    let ones = pairs.wrapping_sub(tens.wrapping_mul(10));
+    // Tens in the low byte of each lane: memory order a b c d e f g h.
+    (tens | (ones << 8)).wrapping_add(0x3030_3030_3030_3030).to_le_bytes()
+}
+
+/// `floor(e * log10(2))` for the exponents of finite doubles (checked
+/// exactly by scripts/gen_pow10_table.py).
+#[inline(always)]
+fn floor_log10_pow2(e: i32) -> i32 {
+    (e * 315_653) >> 20
+}
+
+/// `floor(log10(3/4 * 2^e))`, likewise.
+#[inline(always)]
+fn floor_log10_three_quarters_pow2(e: i32) -> i32 {
+    (e * 315_653 - 131_237) >> 20
+}
+
+/// `floor(e * log2(10))` for |e| <= 400, likewise.
+#[inline(always)]
+fn floor_log2_pow10(e: i32) -> i32 {
+    (e * 1_741_647) >> 19
+}
+
+/// The top 64 bits of `g * cp / 2^64` (g a 128-bit table entry), rounded to
+/// odd: the lowest bit is set if the discarded part is not (almost) zero.
+#[inline(always)]
+fn round_to_odd(g: (u64, u64), cp: u64) -> u64 {
+    let x = u128::from(g.1) * u128::from(cp);
+    let y = u128::from(g.0) * u128::from(cp);
+    let (z, carry) = (y as u64).overflowing_add((x >> 64) as u64);
+    let vbp = (y >> 64) as u64 + u64::from(carry);
+    vbp | u64::from(z > 1)
+}
+
+/// The shortest decimal `d * 10^e` that rounds to the positive finite double
+/// with bit pattern `bits` (non-zero); among several, the closest to it,
+/// and on a tie the one with an even `d`. This is Schubfach (R. Giulietti,
+/// "The Schubfach way to render doubles", 2020; as in Java 19+'s
+/// `Double.toString`), which yields the same digits as Ryu and as CPython's
+/// `repr`. `d` may end in zeros.
+pub fn shortest_decimal(bits: u64) -> (u64, i32) {
+    const MANTISSA_BITS: u32 = 52;
+    // Exponent bias plus mantissa bits: value = c * 2^q.
+    const Q_BIAS: i32 = 1075;
+    let t = bits & ((1 << MANTISSA_BITS) - 1);
+    let be = (bits >> MANTISSA_BITS) as i32;
+    let (c, q) = if be != 0 { (t | (1 << MANTISSA_BITS), be - Q_BIAS) } else { (t, 1 - Q_BIAS) };
+    // Integers below 2^53 are their own shortest representation.
+    if be != 0 && (-(MANTISSA_BITS as i32)..=0).contains(&q) && c.trailing_zeros() >= q.unsigned_abs() {
+        return (c >> q.unsigned_abs(), 0);
+    }
+    let even = c & 1 == 0;
+    // At a power of two the gap to the predecessor is half the usual one.
+    let lower_closer = t == 0 && be > 1;
+    let cbl = 4 * c - 2 + u64::from(lower_closer);
+    let cb = 4 * c;
+    let cbr = 4 * c + 2;
+    let k = if lower_closer { floor_log10_three_quarters_pow2(q) } else { floor_log10_pow2(q) };
+    let h = q + floor_log2_pow10(-k) + 1; // 1..=4 (checked by the generator)
+    let g = POW10_128[(-k - POW10_MIN) as usize];
+    let vbl = round_to_odd(g, cbl << h);
+    let vb = round_to_odd(g, cb << h);
+    let vbr = round_to_odd(g, cbr << h);
+    // The rounding interval in units of 10^k / 4; its ends belong to it if
+    // the significand is even (round-half-even reading).
+    let lower = vbl + u64::from(!even);
+    let upper = vbr - u64::from(!even);
+    let s = vb / 4;
+    if s >= 10 {
+        // One digit less: a multiple of 10^(k+1) inside the interval?
+        let sp = s / 10;
+        let up_inside = lower <= 40 * sp;
+        let wp_inside = 40 * sp + 40 <= upper;
+        if up_inside != wp_inside {
+            return (sp + u64::from(wp_inside), k + 1);
         }
     }
+    let u_inside = lower <= 4 * s;
+    let w_inside = 4 * s + 4 <= upper;
+    if u_inside != w_inside {
+        return (s + u64::from(w_inside), k);
+    }
+    // Both (or, impossible, neither) inside: the closer one; ties to even.
+    let mid = 4 * s + 2;
+    let up = vb > mid || (vb == mid && s & 1 != 0);
+    (s + u64::from(up), k)
 }
 
 /// The JSON(5)/JavaScript token for a non-finite float.
@@ -289,6 +403,205 @@ mod tests {
         let mut o = Vec::new();
         write_f64_repr(&mut o, v);
         String::from_utf8(o).unwrap()
+    }
+
+    /// The previous implementation (Ryu's string, reformatted to `repr`'s
+    /// layout), kept as the reference for [`write_f64_repr`].
+    fn repr_via_ryu(out: &mut Vec<u8>, v: f64) {
+        if !v.is_finite() {
+            out.extend_from_slice(non_finite_token(v));
+            return;
+        }
+        let mut buf = ryu::Buffer::new();
+        let s = buf.format_finite(v).as_bytes();
+        // Fast path: Ryu's fixed notation equals Python's for decimal point
+        // positions -3..=16; it differs only for 0.0000ddd (Python switches to
+        // exponent notation one step earlier) and in the exponent format.
+        let unsigned = s.strip_prefix(b"-").unwrap_or(s);
+        if !unsigned.starts_with(b"0.0000") && !s.contains(&b'e') {
+            out.extend_from_slice(s);
+            return;
+        }
+        let (neg, s) = match s.first() {
+            Some(b'-') => (true, &s[1..]),
+            _ => (false, s),
+        };
+        // Ryu prints either "ddd.ddd" or "d.ddde[-]x"; normalise to a digit
+        // string and the position of the decimal point (`decpt`).
+        let e_at = s.iter().position(|&c| c == b'e').unwrap_or(s.len());
+        let (mant, exp_part) = (&s[..e_at], s.get(e_at + 1..).unwrap_or(&[]));
+        let mut exp: i32 = 0;
+        let (eneg, edigits) = match exp_part.first() {
+            Some(b'-') => (true, &exp_part[1..]),
+            _ => (false, exp_part),
+        };
+        for &c in edigits {
+            exp = exp.saturating_mul(10).saturating_add(i32::from(c.wrapping_sub(b'0')));
+        }
+        if eneg {
+            exp = -exp;
+        }
+        let dot = mant.iter().position(|&c| c == b'.').unwrap_or(mant.len());
+        let mut digits = [0u8; 32];
+        let mut nd = 0usize;
+        for &c in mant {
+            if c.is_ascii_digit() && nd < digits.len() {
+                digits[nd] = c;
+                nd += 1;
+            }
+        }
+        let mut decpt = dot as i32 + exp;
+        // Strip leading zeros (e.g. "0.0001") and trailing zeros (e.g. "100.0").
+        let mut start = 0usize;
+        while start + 1 < nd && digits[start] == b'0' {
+            start += 1;
+            decpt -= 1;
+        }
+        let mut end = nd;
+        while end > start + 1 && digits[end - 1] == b'0' {
+            end -= 1;
+        }
+        let digits = &digits[start..end.max(start + 1)];
+        if digits == b"0" {
+            decpt = 1;
+        }
+        if neg {
+            out.push(b'-');
+        }
+        if decpt <= -4 || decpt > 16 {
+            out.push(digits[0]);
+            if digits.len() > 1 {
+                out.push(b'.');
+                out.extend_from_slice(&digits[1..]);
+            }
+            out.push(b'e');
+            let e = decpt - 1;
+            out.push(if e < 0 { b'-' } else { b'+' });
+            let ea = e.unsigned_abs();
+            if ea < 10 {
+                out.push(b'0');
+            }
+            write_u64(out, u64::from(ea));
+        } else if decpt <= 0 {
+            out.extend_from_slice(b"0.");
+            for _ in 0..(-decpt) {
+                out.push(b'0');
+            }
+            out.extend_from_slice(digits);
+        } else {
+            let d = decpt as usize;
+            if d >= digits.len() {
+                out.extend_from_slice(digits);
+                for _ in digits.len()..d {
+                    out.push(b'0');
+                }
+                out.extend_from_slice(b".0");
+            } else {
+                out.extend_from_slice(&digits[..d]);
+                out.push(b'.');
+                out.extend_from_slice(&digits[d..]);
+            }
+        }
+    }
+
+    fn check_against_ryu(v: f64) {
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        write_f64_repr(&mut a, v);
+        repr_via_ryu(&mut b, v);
+        assert_eq!(String::from_utf8(a).unwrap(), String::from_utf8(b).unwrap(), "{:#x}", v.to_bits());
+    }
+
+    #[test]
+    fn shortest_decimal_matches_ryu() {
+        // Every binade: its first value (a power of two, where the gap below
+        // is halved), neighbours and the last value; all subnormal widths.
+        let step = if cfg!(miri) { 97 } else { 1 };
+        for be in (0..2047u64).step_by(step) {
+            for t in [0, 1, 2, 3, 0x8_0000_0000_0000, 0xF_FFFF_FFFF_FFFE, 0xF_FFFF_FFFF_FFFF] {
+                for sign in [0, 1u64 << 63] {
+                    check_against_ryu(f64::from_bits(sign | be << 52 | t));
+                }
+            }
+        }
+        for i in 0..64 {
+            check_against_ryu(f64::from_bits(1u64 << i));
+            check_against_ryu(f64::from_bits((1u64 << i) - 1));
+        }
+        // Integers, powers of ten and their neighbours.
+        let mut p = 1.0f64;
+        for _ in (0..308).step_by(step) {
+            for v in [p, f64::from_bits(p.to_bits() + 1), f64::from_bits(p.to_bits() - 1)] {
+                check_against_ryu(v);
+                check_against_ryu(1.0 / v);
+            }
+            p *= 10.0;
+        }
+        for i in (0..2000u64).step_by(step) {
+            check_against_ryu(i as f64);
+            check_against_ryu((i as f64) * 0.1);
+            check_against_ryu(((1u64 << 53) - i) as f64);
+        }
+        // Random bit patterns (every exponent is hit many times).
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let n = if cfg!(miri) { 200 } else { 2_000_000 };
+        for _ in 0..n {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let v = f64::from_bits(state);
+            if v.is_finite() {
+                check_against_ryu(v);
+            }
+        }
+    }
+
+    /// `cargo test --release -p esjson-core -- --ignored`: many more random
+    /// values than the default test (about a minute).
+    #[test]
+    #[ignore]
+    fn shortest_decimal_matches_ryu_long() {
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut a = Vec::with_capacity(32);
+        for _ in 0..300_000_000u64 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let v = f64::from_bits(state);
+            if !v.is_finite() || v == 0.0 {
+                continue;
+            }
+            let mut buf = ryu::Buffer::new();
+            let r = buf.format_finite(v);
+            a.clear();
+            write_f64_repr(&mut a, v);
+            // Same value and digits: parse both and compare the digit strings
+            // without exponent layout.
+            let digits = |s: &str| -> String {
+                let m = s.split(['e', 'E']).next().unwrap_or(s);
+                m.chars().filter(char::is_ascii_digit).collect::<String>().trim_matches('0').to_string()
+            };
+            let ours = std::str::from_utf8(&a).unwrap();
+            assert_eq!(digits(ours), digits(r), "{:#x}", state);
+            assert_eq!(ours.parse::<f64>().unwrap().to_bits(), v.to_bits(), "{:#x}", state);
+        }
+    }
+
+    #[test]
+    fn eight_digits_ascii_matches_format() {
+        // Exhaustive in release builds; a sample in debug builds and Miri.
+        let step = if cfg!(miri) {
+            9_999_991
+        } else if cfg!(debug_assertions) {
+            997
+        } else {
+            1
+        };
+        let mut v = 0u32;
+        while v < 100_000_000 {
+            assert_eq!(&eight_digits_ascii(v), format!("{v:08}").as_bytes(), "{v}");
+            v += step;
+        }
+        assert_eq!(&eight_digits_ascii(99_999_999), b"99999999");
     }
 
     #[test]

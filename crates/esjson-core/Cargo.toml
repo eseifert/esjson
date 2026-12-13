@@ -9,8 +9,10 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
-# Shortest round-trip float formatting (closest-to-exact digits, like
-# CPython's repr). Widely audited; used by serde_json.
+
+[dev-dependencies]
+# Reference for the float formatter's tests (shortest round-trip digits,
+# closest to the exact value, like CPython's repr).
 ryu = "1.0.20"
 
 [lints]

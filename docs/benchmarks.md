@@ -257,8 +257,10 @@ Rank by median time in each case (1 = fastest; the other esjson variant is not c
 
 - SIMD UTF-8 → UCS transcoding for non-ASCII strings in `bytes` input, and SIMD (SSE2/AVX2/NEON) string scanning and escaping, in a small audited module outside the `unsafe`-free core.
 - A cache for short repeated string values.
-- Faster number formatting and writing `dumps` output directly into the final object (halves peak memory, saves a copy).
+- Writing `dumps` output directly into the final object (halves peak memory, saves a copy).
+- Lower per-item overhead in the encoder (list and dict iteration, short strings), where it executes twice as many instructions as orjson.
 
 Measured and rejected:
 
 - Presized dicts: building each object's dict at its final size from buffered members. `_PyDict_NewPresized` creates a general key table, larger than the stdlib's str-only one (visible in `sys.getsizeof` and memory use); `_PyDict_FromItems` (3.13+) creates the same dicts, but buffering the members cost more than the saved resizes: twitter 2–6% fewer cycles, citm, records and small 3–6% more (`perf stat`, fixed code alignment). fastsimdjson gets the member counts for free from simdjson's tape; a single-pass parser does not.
+- Aligning all functions to 64 bytes and jump targets to 32 bytes (LLVM options), to make speed independent of code placement: 2–5% fewer cycles on most datasets but 3% more on `canada`, and 8% more code.

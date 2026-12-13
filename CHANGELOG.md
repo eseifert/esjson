@@ -8,7 +8,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - `esjson-core`: memory-safe JSON parser and serializer in Rust with `#![forbid(unsafe_code)]` and stdlib-compatible grammar and errors.
 - `esjson-core`: iterative parser with a nesting limit (default 1024), so hostile input cannot overflow the stack.
-- `esjson-core`: Eisel–Lemire float parsing and Ryu-based float formatting identical to Python's `repr`.
+- `esjson-core`: Eisel–Lemire float parsing and Schubfach float formatting identical to Python's `repr`; no runtime dependencies.
 - `esjson-core`: compact index-addressed DOM and a streaming writer that can only emit well-formed JSON.
 - `libesjson` C API (`esjson.h`): parse, validate, bounds-checked node access, serialize, streaming writer.
 - Python package `esjson`: drop-in replacement for `json` with identical output, exceptions and keyword arguments.

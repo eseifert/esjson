@@ -10,6 +10,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 esjson-core = { path = "../crates/esjson-core" }
+ryu = "1.0.20"
 
 [[bin]]
 name = "parse"
