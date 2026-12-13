@@ -11,7 +11,10 @@ measurements cannot influence each other. For each case the worker
 2. checks the result for equivalence with the standard library;
 3. measures **throughput**: calibrates the loop count to >= ``--min-time``
    seconds per sample, then takes ``--samples`` samples; reports the median
-   (and min/stdev) time per call and MB/s of JSON text processed.
+   (and min/stdev) time per call and MB/s of JSON text processed. By default
+   every timed call gets fresh input objects (``dumps``: newly built objects;
+   ``loads(str)``: new str objects), so caches that libraries keep inside the
+   caller's objects cannot flatter repeated calls; ``--warm`` reuses one input.
 
 Results are written as JSON (raw data + environment description) and as a
 Markdown report under ``bench/results/``.
@@ -199,7 +202,10 @@ def _equivalent(a, b) -> bool:
     return a == b
 
 
-def worker(lib: str, op: str, dataset: str, samples: int, min_time: float) -> dict:
+FRESH_BUDGET = 256 * 1024 * 1024
+
+
+def worker(lib: str, op: str, dataset: str, samples: int, min_time: float, fresh: bool = True) -> dict:
     path = datasets.ensure(verbose=False)[dataset]
     with open(path, "rb") as f:
         raw = f.read()
@@ -249,7 +255,7 @@ def worker(lib: str, op: str, dataset: str, samples: int, min_time: float) -> di
         return {"error": f"{type(e).__name__}: {e}"[:200]}
     gc.collect()
 
-    # Throughput.
+    # Throughput. Calibrate the number of calls per sample on one input.
     loops = 1
     while True:
         t0 = time.perf_counter()
@@ -259,13 +265,31 @@ def worker(lib: str, op: str, dataset: str, samples: int, min_time: float) -> di
         if dt >= min_time:
             break
         loops = max(loops * 2, int(loops * min_time / max(dt, 1e-9) * 1.1))
+    # Fresh inputs (default): every timed call gets objects/strings that no
+    # library has seen yet, like serializing data once in a real program.
+    # Otherwise libraries that cache data inside the caller's objects (e.g. a
+    # UTF-8 copy of each str) would be measured on their cache, not on the
+    # work. Bounded by a memory budget (about 8 bytes of Python objects per
+    # byte of JSON).
+    if fresh and op != "loads_bytes":
+        loops = max(1, min(loops, FRESH_BUDGET // (8 * len(raw) + 1)))
+
+        def make_inputs():
+            if op == "loads_str":
+                return [raw.decode("utf-8") for _ in range(loops)]
+            return [json.loads(text) for _ in range(loops)]
+    else:
+        def make_inputs():
+            return [arg] * loops
     times = []
     for _ in range(samples):
+        inputs = make_inputs()
         gc.collect()
         t0 = time.perf_counter()
-        for _ in range(loops):
-            fn(arg)
+        for x in inputs:
+            fn(x)
         times.append((time.perf_counter() - t0) / loops)
+        del inputs
     med = statistics.median(times)
     return {
         "bytes": len(raw),
@@ -275,6 +299,7 @@ def worker(lib: str, op: str, dataset: str, samples: int, min_time: float) -> di
         "stdev_s": statistics.stdev(times) if len(times) > 1 else 0.0,
         "mb_s": len(raw) / med / 1e6,
         "note": note,
+        "fresh": fresh and op != "loads_bytes",
         "governor": _own_governor(),
         **mem,
     }
@@ -325,7 +350,7 @@ def environment() -> dict:
 
 def run_case(lib, op, ds, args) -> dict:
     cmd = [sys.executable, os.path.abspath(__file__), "--worker", lib, op, ds,
-           "--samples", str(args.samples), "--min-time", str(args.min_time)]
+           "--samples", str(args.samples), "--min-time", str(args.min_time)] + (["--warm"] if args.warm else [])
     if args.cpu is not None:
         cmd = ["taskset", "-c", str(args.cpu)] + cmd
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
@@ -398,12 +423,14 @@ def main() -> int:
     ap.add_argument("--samples", type=int, default=15)
     ap.add_argument("--min-time", type=float, default=0.1, help="seconds per sample")
     ap.add_argument("--cpu", type=int, default=None, help="pin workers to this CPU (taskset)")
+    ap.add_argument("--warm", action="store_true",
+                    help="time repeated calls on the same input object instead of fresh inputs")
     ap.add_argument("--out", default=os.path.join(HERE, "results"))
     ap.add_argument("--worker", nargs=3, metavar=("LIB", "OP", "DATASET"), help=argparse.SUPPRESS)
     args = ap.parse_args()
 
     if args.worker:
-        print(json.dumps(worker(*args.worker, args.samples, args.min_time)))
+        print(json.dumps(worker(*args.worker, args.samples, args.min_time, fresh=not args.warm)))
         return 0
 
     datasets.ensure()
@@ -411,6 +438,7 @@ def main() -> int:
     ops = [x for x in args.ops.split(",") if x]
     dsets = [x for x in args.datasets.split(",") if x]
     env = environment()
+    env["inputs"] = "warm (repeated calls on the same objects)" if args.warm else "fresh (every call on new objects)"
     versions = {lib: lib_version(lib) for lib in libs}
     results = []
     for ds in dsets:
