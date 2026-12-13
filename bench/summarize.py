@@ -4,7 +4,9 @@
     python bench/summarize.py bench/results/<run>.json [--libs json,esjson,orjson]
 
 Prints, per operation, throughput with the speed-up over the stdlib (``×``)
-and, separately, the peak memory per call. The tables in README.md and
+and, separately, the peak memory per call. Rows are sorted by library name;
+esjson's name and the best value of each column (fastest, least memory;
+results that differ from the stdlib's excluded) are bold. The tables in README.md and
 docs/benchmarks.md are generated with this script.
 """
 
@@ -42,12 +44,15 @@ def main() -> None:
         return
 
     for op in args.ops.split(","):
-        libs = [lib for lib in (wanted or dict.fromkeys(r["lib"] for r in rows)) if any(get(lib, op, d) for d in DATASETS)]
+        candidates = wanted or dict.fromkeys(r["lib"] for r in rows)
+        libs = [lib for lib in candidates if any(get(lib, op, d) for d in DATASETS)]
         if not libs:
             continue
+        libs.sort(key=str.lower)
         print(f"\n**{OPS[op]}** — MB/s of JSON text (small.json: time per call), speed-up vs `json`\n")
         print("| library | " + " | ".join(d.removesuffix(".json") for d in DATASETS) + " |")
         print("|---|" + "---:|" * len(DATASETS))
+        fastest = {d: best([get(lib, op, d) for lib in libs], "median_s") for d in DATASETS}
         for lib in libs:
             cells = []
             for d in DATASETS:
@@ -57,19 +62,45 @@ def main() -> None:
                     cells.append("–")
                     continue
                 val = f"{r['median_s'] * 1e9:,.0f} ns" if d == "small.json" else f"{r['mb_s']:,.0f}"
-                cells.append(f"{val} ({base['median_s'] / r['median_s']:.1f}×)" + (" ⚠" if r.get("note") else ""))
-            print(f"| {lib} | " + " | ".join(cells) + " |")
+                cell = f"{val} ({base['median_s'] / r['median_s']:.1f}×)"
+                cells.append(bold(cell, r["median_s"] == fastest[d]) + (" ⚠" if r.get("note") else ""))
+            print(f"| {name(lib)} | " + " | ".join(cells) + " |")
         if args.memory:
             print(f"\n**{OPS[op]}** — extra peak RSS during one call (MB)\n")
             dsets = DATASETS[:-1]
             print("| library | " + " | ".join(d.removesuffix(".json") for d in dsets) + " |")
             print("|---|" + "---:|" * len(dsets))
+            least = {d: best([get(lib, op, d) for lib in libs], "peak_kb") for d in dsets}
             for lib in libs:
                 cells = []
                 for d in dsets:
                     r = get(lib, op, d)
-                    cells.append("–" if r is None or "peak_kb" not in r else f"{r['peak_kb'] / 1024:.1f}")
-                print(f"| {lib} | " + " | ".join(cells) + " |")
+                    if r is None or "peak_kb" not in r:
+                        cells.append("–")
+                    else:
+                        cells.append(bold(f"{r['peak_kb'] / 1024:.1f}", r["peak_kb"] == least[d]))
+                print(f"| {name(lib)} | " + " | ".join(cells) + " |")
+
+
+def best(results, field):
+    """The smallest `field` among the results of one column, ignoring
+    results that differ from the stdlib's (flagged ⚠)."""
+    values = [r[field] for r in results if r is not None and field in r and not r.get("note")]
+    return min(values, default=None)
+
+
+def is_esjson(lib):
+    return lib.startswith("esjson")
+
+
+def name(lib):
+    """Library column: esjson's variants in bold."""
+    return f"**{lib}**" if is_esjson(lib) else lib
+
+
+def bold(cell, winner):
+    """The best value of each column in bold."""
+    return f"**{cell}**" if winner else cell
 
 
 def print_ranks(rows, ops):
