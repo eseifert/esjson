@@ -68,3 +68,17 @@ fn deep_nesting_is_an_error_not_a_crash() {
     let ok = "[".repeat(1024) + &"]".repeat(1024);
     Document::parse(ok.as_bytes(), &DomOptions::default()).unwrap();
 }
+
+#[test]
+fn lone_surrogates_serialize_to_valid_utf8() {
+    use esjson_core::dom::WriteOptions;
+    use esjson_core::Layout;
+    // Found by fuzzing: an allowed lone surrogate must not produce invalid
+    // UTF-8 when serialized without ensure_ascii.
+    let o = DomOptions { allow_lone_surrogates: true, ..DomOptions::default() };
+    let d = Document::parse(br#"["\ud99A x", "\udc00", "\ud83d\ude00"]"#, &o).unwrap();
+    let out = d.serialize(d.root(), &Layout::COMPACT, &WriteOptions::default()).unwrap();
+    assert_eq!(std::str::from_utf8(&out).unwrap(), "[\"\\ud99a x\",\"\\udc00\",\"\u{1F600}\"]");
+    let again = Document::parse(&out, &o).unwrap();
+    assert_eq!(again.serialize(again.root(), &Layout::COMPACT, &WriteOptions::default()).unwrap(), out);
+}

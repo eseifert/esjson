@@ -361,7 +361,7 @@ impl Document {
                         }
                         number::write_f64_repr(out, v)
                     }
-                    Node::Str { off, len } => escape::write_str(out, self.bytes(off, len), opts.ascii_only),
+                    Node::Str { off, len } => escape::write_str_utf8(out, self.bytes(off, len), opts.ascii_only),
                     Node::Array { len: 0, .. } => out.extend_from_slice(b"[]"),
                     Node::Object { len: 0, .. } => out.extend_from_slice(b"{}"),
                     Node::Array { .. } | Node::Object { .. } => {
@@ -403,7 +403,7 @@ impl Document {
                 match self.object_entry(top.id, i) {
                     Some((k, v)) => {
                         let kb = self.str_bytes(k).ok_or(WriteError::InvalidNode)?;
-                        escape::write_str(out, kb, opts.ascii_only);
+                        escape::write_str_utf8(out, kb, opts.ascii_only);
                         out.extend_from_slice(layout.key_sep);
                         pending = Some(v);
                     }

@@ -125,6 +125,40 @@ pub fn write_str(out: &mut Vec<u8>, s: &[u8], ascii_only: bool) {
     out.push(b'"');
 }
 
+/// Like [`write_str`], but the output is always valid UTF-8: unpaired
+/// surrogates (possible in WTF-8 input, e.g. DOM strings parsed with lone
+/// surrogates allowed) are written as `\uXXXX` escapes even without
+/// `ascii_only`. Used by the C API serializers.
+pub fn write_str_utf8(out: &mut Vec<u8>, s: &[u8], ascii_only: bool) {
+    if ascii_only || core::str::from_utf8(s).is_ok() {
+        write_str(out, s, ascii_only);
+        return;
+    }
+    out.reserve(s.len() + 2);
+    out.push(b'"');
+    let mut i = 0;
+    while i < s.len() {
+        let b = s[i];
+        if b < 0x80 {
+            if NEEDS_ESCAPE[b as usize] {
+                push_ascii_escape(out, b);
+            } else {
+                out.push(b);
+            }
+            i += 1;
+            continue;
+        }
+        let (cp, len) = decode_one(s, i);
+        if (0xD800..0xE000).contains(&cp) || (cp == 0xFFFD && len == 1) {
+            push_u_escape(out, cp);
+        } else {
+            out.extend_from_slice(&s[i..i + len]);
+        }
+        i += len;
+    }
+    out.push(b'"');
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,6 +176,14 @@ mod tests {
         assert_eq!(esc("\u{7f}\u{e9}\u{20ac}\u{1f600}", true), r#""\u007f\u00e9\u20ac\ud83d\ude00""#);
         assert_eq!(esc("\u{7f}é€😀/", false), "\"\u{7f}é€😀/\"");
         assert_eq!(esc("\u{2028}", false), "\"\u{2028}\"");
+    }
+
+    #[test]
+    fn utf8_output_escapes_lone_surrogates() {
+        let mut o = Vec::new();
+        write_str_utf8(&mut o, &[b'a', 0xED, 0xA6, 0x9A, 0xC3, 0xA9, 0x01], false);
+        assert_eq!(o, "\"a\\ud99a\u{e9}\\u0001\"".as_bytes());
+        assert!(core::str::from_utf8(&o).is_ok());
     }
 
     #[test]
