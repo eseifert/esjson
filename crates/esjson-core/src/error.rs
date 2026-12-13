@@ -51,6 +51,8 @@ pub enum ErrorCode {
     InputTooLarge = 16,
     /// An integer literal has more digits than the configured limit.
     NumberTooLong = 17,
+    /// A buffer that grows with the input could not be allocated.
+    OutOfMemory = 18,
 }
 
 impl ErrorCode {
@@ -74,6 +76,7 @@ impl ErrorCode {
             ErrorCode::DuplicateKey => "Duplicate object key",
             ErrorCode::InputTooLarge => "Input too large",
             ErrorCode::NumberTooLong => "Integer literal too long",
+            ErrorCode::OutOfMemory => "Out of memory",
         }
     }
 

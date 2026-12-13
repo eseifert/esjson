@@ -108,10 +108,17 @@ struct DomSink<'o> {
     opts: &'o DomOptions,
 }
 
+/// The error for a buffer that cannot grow: the document's buffers grow
+/// with the input, so they grow fallibly instead of aborting the process.
+fn out_of_memory() -> ParseError {
+    ParseError::new(ErrorCode::OutOfMemory, 0)
+}
+
 impl DomSink<'_> {
     fn store(&mut self, s: &[u8]) -> Result<(u32, u32), ParseError> {
         let off = u32::try_from(self.arena.len()).map_err(|_| ParseError::new(ErrorCode::InputTooLarge, 0))?;
         let len = u32::try_from(s.len()).map_err(|_| ParseError::new(ErrorCode::InputTooLarge, 0))?;
+        self.arena.try_reserve(s.len() + 1).map_err(|_| out_of_memory())?;
         self.arena.extend_from_slice(s);
         self.arena.push(0);
         Ok((off, len))
@@ -127,6 +134,7 @@ impl DomSink<'_> {
     fn flush(&mut self, start: usize) -> Result<(u32, u32), ParseError> {
         let first = u32::try_from(self.nodes.len()).map_err(|_| ParseError::new(ErrorCode::InputTooLarge, 0))?;
         let count = self.pending.len() - start;
+        self.nodes.try_reserve(count).map_err(|_| out_of_memory())?;
         self.nodes.extend(self.pending.drain(start..));
         Ok((first, count as u32))
     }
@@ -192,6 +200,7 @@ impl Sink for DomSink<'_> {
         Ok(self.pending.len())
     }
     fn array_push(&mut self, _a: &mut usize, v: Node) -> Result<(), ParseError> {
+        self.pending.try_reserve(1).map_err(|_| out_of_memory())?;
         self.pending.push(v);
         Ok(())
     }
@@ -206,11 +215,16 @@ impl Sink for DomSink<'_> {
     fn object_insert(&mut self, o: &mut Self::Object, k: (Node, usize), v: Node) -> Result<(), ParseError> {
         if let (Some(seen), Node::Str { off, len }) = (&mut o.1, k.0) {
             // std's HashSet uses randomly keyed SipHash: no hash flooding.
-            let bytes = self.arena[off as usize..(off + len) as usize].to_vec();
+            let key = &self.arena[off as usize..(off + len) as usize];
+            let mut bytes = Vec::new();
+            bytes.try_reserve_exact(key.len()).map_err(|_| out_of_memory())?;
+            bytes.extend_from_slice(key);
+            seen.try_reserve(1).map_err(|_| out_of_memory())?;
             if !seen.insert(bytes) {
                 return Err(ParseError::new(ErrorCode::DuplicateKey, k.1));
             }
         }
+        self.pending.try_reserve(2).map_err(|_| out_of_memory())?;
         self.pending.push(k.0);
         self.pending.push(v);
         Ok(())
@@ -238,6 +252,7 @@ impl Document {
             Ok(v) => v,
             Err(Error::Parse(e)) | Err(Error::Sink(e)) => return Err(e),
         };
+        sink.nodes.try_reserve(1).map_err(|_| out_of_memory())?;
         sink.nodes.push(root);
         let root = sink.nodes.len() - 1;
         sink.nodes.shrink_to_fit();

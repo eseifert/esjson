@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- C API: status `ESJSON_E_OUT_OF_MEMORY` (18) when a buffer of the parser or document cannot grow.
+
 ### Changed
 
 - `dumps`/`dumpb` are 8–15% faster on typical documents: short keys with both separators at once, faster integers, escape checks and lists.

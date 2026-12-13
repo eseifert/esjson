@@ -490,14 +490,18 @@ impl<'a, U: Unit, const UTF8: bool> Parser<'a, U, UTF8> {
         }
     }
 
-    /// Appends units `a..b` of the input to the scratch buffer.
+    /// Appends units `a..b` of the input to the scratch buffer, plus room
+    /// for one escaped character after them (four bytes or one code point).
+    /// The buffers grow with the input, so they grow fallibly.
     #[inline]
-    fn push_chunk(&mut self, a: usize, b: usize) {
-        if UTF8 {
-            U::extend_bytes(&mut self.scratch, &self.input[a..b]);
+    fn push_chunk(&mut self, a: usize, b: usize) -> Result<(), ParseError> {
+        let grown = if UTF8 {
+            self.scratch.try_reserve(b - a + 4).map(|()| U::extend_bytes(&mut self.scratch, &self.input[a..b]))
         } else {
-            self.scratch_cp.extend(self.input[a..b].iter().map(|&u| u.into()));
-        }
+            let units = &self.input[a..b];
+            self.scratch_cp.try_reserve(b - a + 1).map(|()| self.scratch_cp.extend(units.iter().map(|&u| u.into())))
+        };
+        grown.map_err(|_| Self::err(ErrorCode::OutOfMemory, a))
     }
 
     /// Parses a string whose opening quote is at `self.pos`.
@@ -524,7 +528,7 @@ impl<'a, U: Unit, const UTF8: bool> Parser<'a, U, UTF8> {
             }
             let c = ab(input[j]);
             if c == b'"' {
-                self.push_chunk(chunk, j);
+                self.push_chunk(chunk, j)?;
                 self.pos = j + 1;
                 return Ok((StrLoc::Scratch, wtf8));
             }
@@ -532,7 +536,8 @@ impl<'a, U: Unit, const UTF8: bool> Parser<'a, U, UTF8> {
                 // Only reachable for control characters in strict mode.
                 return Err(Self::err(ErrorCode::InvalidControlChar, j));
             }
-            self.push_chunk(chunk, j);
+            // Also makes room for the escaped character pushed below.
+            self.push_chunk(chunk, j)?;
             j += 1;
             if j >= n {
                 return Err(Self::err(ErrorCode::UnterminatedString, begin));
@@ -727,6 +732,10 @@ impl<'a, U: Unit, const UTF8: bool> Parser<'a, U, UTF8> {
                     } else {
                         // Push the frame first so `obj` is dropped (and the
                         // host value released) if the key is bad.
+                        if stack.try_reserve(1).is_err() {
+                            drop(obj);
+                            return Err(Self::err(ErrorCode::OutOfMemory, at).into());
+                        }
                         stack.push(Frame::Object(obj, None));
                         let k = self.key(sink)?;
                         if let Some(Frame::Object(_, slot)) = stack.last_mut() {
@@ -746,6 +755,10 @@ impl<'a, U: Unit, const UTF8: bool> Parser<'a, U, UTF8> {
                         self.pos += 1;
                         sink.end_array(arr).map_err(Error::Sink)?
                     } else {
+                        if stack.try_reserve(1).is_err() {
+                            drop(arr);
+                            return Err(Self::err(ErrorCode::OutOfMemory, at).into());
+                        }
                         stack.push(Frame::Array(arr));
                         continue 'value;
                     }
@@ -777,6 +790,11 @@ impl<'a, U: Unit, const UTF8: bool> Parser<'a, U, UTF8> {
                 Some(b'-' | b'0'..=b'9') => {
                     let t = self.number()?;
                     let input = self.input;
+                    // Wide input copies the literal to `num` (grows with the
+                    // input, so fallibly); bytes are used in place.
+                    if core::mem::size_of::<U>() > 1 && self.num.try_reserve(t.end - t.start).is_err() {
+                        return Err(Self::err(ErrorCode::OutOfMemory, t.start).into());
+                    }
                     let raw = U::ascii(&input[t.start..t.end], &mut self.num);
                     if t.is_float {
                         let lit = FloatLit { raw, mantissa: t.mant, exp10: t.exp10, negative: t.neg, exact: t.exact };

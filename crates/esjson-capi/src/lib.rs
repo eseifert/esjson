@@ -31,7 +31,7 @@ use esjson_core::format::Layout;
 use esjson_core::parse::{self, Constant, ParseOptions, Sink, Str};
 use esjson_core::{Error, ParseError, Writer};
 
-/// Status codes (`esjson_status`). 1..=17 are `esjson_core::ErrorCode`.
+/// Status codes (`esjson_status`). 1..=18 are `esjson_core::ErrorCode`.
 pub const ESJSON_OK: c_int = 0;
 /// An argument is NULL or out of range.
 pub const ESJSON_E_INVALID_ARGUMENT: c_int = 100;
@@ -216,6 +216,7 @@ pub extern "C" fn esjson_status_message(code: c_int) -> *const c_char {
         15 => "Duplicate object key\0",
         16 => "Input too large\0",
         17 => "Integer literal too long\0",
+        18 => "Out of memory\0",
         ESJSON_E_INVALID_ARGUMENT => "Invalid argument\0",
         ESJSON_E_TYPE => "Wrong value type\0",
         ESJSON_E_RANGE => "Value out of range\0",

@@ -102,6 +102,7 @@ static void test_errors(void) {
   CHECK(esjson_parse("1", 1, NULL, NULL, &err) == ESJSON_E_INVALID_ARGUMENT);
   CHECK(esjson_validate("{\"a\": [1, 2]}", 13, NULL, NULL) == ESJSON_OK);
   CHECK(strcmp(esjson_status_message(ESJSON_E_EXTRA_DATA), "Extra data") == 0);
+  CHECK(strcmp(esjson_status_message(ESJSON_E_OUT_OF_MEMORY), "Out of memory") == 0);
 }
 
 static void test_serialize(void) {

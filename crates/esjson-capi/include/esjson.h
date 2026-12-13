@@ -52,6 +52,7 @@ typedef int esjson_status;
 #define ESJSON_E_DUPLICATE_KEY 15
 #define ESJSON_E_INPUT_TOO_LARGE 16
 #define ESJSON_E_NUMBER_TOO_LONG 17
+#define ESJSON_E_OUT_OF_MEMORY 18 /* a buffer that grows with the input could not be allocated */
 /* API usage errors. */
 #define ESJSON_E_INVALID_ARGUMENT 100
 #define ESJSON_E_TYPE 101
