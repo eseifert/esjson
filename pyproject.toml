@@ -48,6 +48,24 @@ include-package-data = false
 [tool.setuptools.package-data]
 esjson = ["py.typed", "__init__.pyi"]
 
+[tool.cibuildwheel]
+# The library does not link libpython, so one py3-none wheel per platform
+# serves every CPython version (setup.py); a single interpreter builds it.
+build = "cp312-*"
+skip = ["*-manylinux_i686", "*-musllinux_i686", "*-win32"]
+# Test the installed wheel from a copy of the tests, away from the source tree
+# and any library in its target/ directory.
+test-sources = ["tests/python"]
+test-requires = ["pytest", "hypothesis"]
+test-environment = { ESJSON_TEST_INSTALLED = "1" }
+test-command = "python -m pytest tests/python -q -p no:cacheprovider"
+
+[tool.cibuildwheel.linux]
+before-all = "curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal"
+# musl targets link the C runtime statically by default, which rules out
+# building a shared library (cdylib); -crt-static changes nothing on glibc.
+environment = { PATH = "$HOME/.cargo/bin:$PATH", RUSTFLAGS = "-C target-feature=-crt-static" }
+
 [tool.pytest.ini_options]
 testpaths = ["tests/python"]
 addopts = "-p no:cacheprovider"

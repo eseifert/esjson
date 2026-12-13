@@ -2,19 +2,36 @@ name: Wheels
 
 # One wheel per platform serves every CPython version (the library does not
 # link libpython), so cibuildwheel builds with a single interpreter and the
-# wheel is tagged py3-none-<platform>.
+# wheel is tagged py3-none-<platform>. Its settings are in pyproject.toml
+# ([tool.cibuildwheel]), so `cibuildwheel --platform linux` reproduces them.
 
 on:
   push:
     tags: ["v*"]
+  pull_request:
+    paths:
+      - setup.py
+      - pyproject.toml
+      - MANIFEST.in
+      - Cargo.toml
+      - Cargo.lock
+      - crates/*/Cargo.toml
+      - scripts/check_wheel.py
+      - .github/workflows/wheels.yml
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# A newer push to the same branch or pull request supersedes a build; a tag's
+# run is never cancelled, as it may be publishing.
+concurrency:
+  group: wheels-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
   build:
-    name: Wheel (${{ matrix.os }})
+    name: Wheels (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -23,40 +40,89 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
+      # Linux wheels are built in manylinux/musllinux containers (pyproject.toml).
+      - name: Rust stable
+        if: runner.os != 'Linux'
+        shell: bash
+        run: rustup toolchain install stable --profile minimal --no-self-update && rustup default stable
       - uses: pypa/cibuildwheel@c00fd09edf27d24e38c7ca523f71e198115bee93 # v4.4.0
-        env:
-          CIBW_BUILD: "cp312-*"
-          CIBW_SKIP: "*-musllinux_i686 *-win32 *-manylinux_i686"
-          CIBW_BEFORE_ALL_LINUX: "curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal"
-          CIBW_ENVIRONMENT_LINUX: 'PATH="$HOME/.cargo/bin:$PATH"'
-          CIBW_TEST_REQUIRES: pytest hypothesis
-          CIBW_TEST_COMMAND: python -m pytest {project}/tests/python -q
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.12" }
+      - name: Check the wheels (tag, shared library, architecture)
+        run: python scripts/check_wheel.py wheelhouse
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wheels-${{ matrix.os }}
           path: wheelhouse/*.whl
+          if-no-files-found: error
 
   sdist:
+    name: Source distribution
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Rust stable
+        shell: bash
+        run: rustup toolchain install stable --profile minimal --no-self-update && rustup default stable
       - run: uv build --sdist
+      - name: Build a wheel from the sdist alone and test it
+        run: |
+          uv build --wheel --out-dir sdist-wheel dist/esjson-*.tar.gz
+          python3 scripts/check_wheel.py sdist-wheel
+          uv venv -p 3.12 "$RUNNER_TEMP/venv"
+          uv pip install -p "$RUNNER_TEMP/venv" sdist-wheel/*.whl pytest hypothesis
+          ESJSON_TEST_INSTALLED=1 "$RUNNER_TEMP/venv/bin/python" -m pytest tests/python -q
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: sdist, path: dist/*.tar.gz }
+        with: { name: sdist, path: dist/*.tar.gz, if-no-files-found: error }
 
-  publish:
-    name: Publish to PyPI (trusted publishing)
+  test:
+    name: Test wheel (${{ matrix.os }}, Python ${{ matrix.python }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest, windows-11-arm]
+        python: ["3.10", "3.15", "3.15t"]
+        exclude:
+          - { os: windows-11-arm, python: "3.10" } # no Windows ARM64 builds before 3.11
+        include:
+          - { os: windows-11-arm, python: "3.11" }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "${{ matrix.python }}", allow-prereleases: true }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: "wheels-${{ matrix.os }}", path: dist }
+      - name: Install the wheel (never a source build)
+        run: |
+          python -m pip install --no-index --only-binary :all: --find-links dist esjson
+          python -m pip install pytest hypothesis
+          python -c "import esjson; assert esjson.NATIVE, esjson._native.load_error; print(esjson.__file__)"
+      - name: Tests against the installed wheel
+        run: python -m pytest tests/python -q
+        env: { ESJSON_TEST_INSTALLED: "1" }
+      - name: Same tests with the layout fast paths disabled
+        run: python -m pytest tests/python -q
+        env: { ESJSON_TEST_INSTALLED: "1", ESJSON_NO_FASTPATH: "1" }
+      - name: CPython's own test_json suite against the installed wheel
+        run: python tests/cpython/run_test_json.py
+        env: { ESJSON_TEST_INSTALLED: "1" }
+
+  pypi:
+    name: Publish to PyPI
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build, sdist]
+    needs: [build, sdist, test]
     runs-on: ubuntu-latest
-    environment: pypi
+    environment: { name: pypi, url: "https://pypi.org/project/esjson/" }
     permissions:
-      id-token: write
-      attestations: write
+      id-token: write # trusted publishing and attestations
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { path: dist, merge-multiple: true }
+      - run: ls -l dist
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with: { attestations: true }
