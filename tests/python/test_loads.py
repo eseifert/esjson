@@ -83,6 +83,9 @@ LAZY_UTF8 = [
     b'["\xed\xa0\x80", x]', b'"\\ud83d\xed\xb8\x80"', b'"\xed\xa0\xbd\\ude00"', b'["\xc3\xa9", "\xed\xa0\x80", 1]',
     b"[" + b"1" * 5000 + b', "\xff"]', b"[" + b"1" * 5000 + b', "\xed\xa0\x80"]', b"[" + b"1" * 5000 + b', "\xc3\xa9"]',
     b'\xef\xbb\xbf["\xff"]', b'\xef\xbb\xbf["\xc3\xa9", ]', b'\xef\xbb\xbf"\xed\xa0\x80"',
+    # Documents from 4 KiB on also use the value cache.
+    b"[" + b'"ab", ' * 1000 + b'"\xff"]', b"[" + b'"ab", ' * 1000 + b'"\xed\xa0\x80", "ab"]',
+    b"[" + b'"ab", ' * 1000 + b'"\xc3\xa9", "\xc3"]', b"[" + b'"ab", ' * 1000 + b"1,]", b"[" + b'"a\xff", ' * 1000 + b"1]",
     b"[" * 2000 + b'"\xff"', b"[" * 500 + b'"\xed\xa0\x80"', b"[" * 200 + b'"\xed\xa0\x80"' + b"]" * 200,
 ]
 

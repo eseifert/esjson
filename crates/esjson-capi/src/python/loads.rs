@@ -24,6 +24,10 @@ pub(super) const LOAD_STRICT: u32 = 1;
 
 const KEY_CACHE_SLOTS: usize = 1024;
 const KEY_CACHE_MAX_LEN: usize = 64;
+/// ASCII string values of 2 to this many bytes go through [`ValueCache`].
+const VALUE_CACHE_MAX_LEN: usize = 32;
+/// UTF-8 inputs from this size on use [`ValueCache`].
+const VALUE_CACHE_MIN_INPUT: usize = 4096;
 
 /// Per-call cache of object keys (like the stdlib's `memo`, which also
 /// makes equal keys share one str object).
@@ -33,14 +37,16 @@ const KEY_CACHE_MAX_LEN: usize = 64;
 /// lookup. A hit is only taken after comparing the **full key bytes**, never
 /// on a hash match alone. Nothing survives the call: no state is shared
 /// between documents, threads or interpreters.
+#[derive(Default)]
 struct KeyCache {
     slots: Vec<(u32, u32, Obj)>, // (arena offset, len, str object or NULL)
     arena: Vec<u8>,
     used: Vec<u16>,
 }
 
-/// Buffers of a finished call, recycled by the next one on this thread.
-type Spare = (Vec<(u32, u32, Obj)>, Vec<u8>, Vec<u16>, Vec<PyRef>);
+/// Buffers of a finished call, recycled by the next one on this thread:
+/// the caches (cleared: they hold no references) and the array values.
+type Spare = (KeyCache, ValueCache, Vec<PyRef>);
 
 thread_local! {
     /// Buffers recycled between calls (allocation only; no objects).
@@ -131,6 +137,72 @@ impl KeyCache {
         }
         self.used.clear();
         self.arena.clear();
+    }
+}
+
+/// Per-call cache of short ASCII string values (2 to `VALUE_CACHE_MAX_LEN`
+/// bytes), so that repeated values (enumerations, language codes, units)
+/// share one `str` object and need no new allocation.
+///
+/// The stdlib creates a new `str` for every string value, so equal values
+/// of one document are separate objects there and may be one object here
+/// (`is` and `id()` can tell; documented in docs/compatibility.md).
+///
+/// Same lookup rules as [`KeyCache`] (direct mapped, a hit only after
+/// comparing the full bytes, nothing survives the call), but a slot holds
+/// only the hash and the object, and a hit is compared with the object's
+/// own characters: copying every value into an arena, as the key cache
+/// does, made decoding slower through the extra memory traffic. Only used
+/// with the verified `str` layout (`LAYOUT_STR`), for UTF-8 input (`bytes`,
+/// ASCII `str`) of at least `VALUE_CACHE_MIN_INPUT` bytes.
+#[derive(Default)]
+struct ValueCache {
+    slots: Vec<(u64, Obj)>, // (hash, compact ASCII str or NULL)
+    used: Vec<u16>,
+}
+
+impl ValueCache {
+    /// `s` is ASCII and 2 to `VALUE_CACHE_MAX_LEN` bytes long, and the
+    /// `str` layout is verified.
+    #[inline(always)]
+    fn get_or_create(&mut self, a: &Api, s: &[u8]) -> PyResult<PyRef> {
+        if self.slots.len() != KEY_CACHE_SLOTS {
+            self.slots.clear();
+            self.slots.resize(KEY_CACHE_SLOTS, (0, core::ptr::null_mut()));
+        }
+        let hash = KeyCache::hash(s);
+        let i = (hash >> 54) as usize & (KEY_CACHE_SLOTS - 1);
+        let (h, obj) = self.slots[i];
+        // Full comparison with the cached string's own characters.
+        // SAFETY: the cache holds a strong reference to a compact ASCII str
+        // it created.
+        if !obj.is_null() && h == hash && unsafe { super::fast::ascii_str(&a.layout, obj) } == Some(s) {
+            // SAFETY: as above.
+            return Ok(unsafe { PyRef::borrowed(a, obj) });
+        }
+        let k = str_from(a, s, false)?;
+        if obj.is_null() {
+            self.used.push(i as u16);
+        } else {
+            // SAFETY: release the evicted entry's reference (a str: no
+            // finalizer can run).
+            unsafe { (a.decref)(obj) };
+        }
+        // SAFETY: `k` is valid; the cache keeps its own reference.
+        unsafe { (a.incref)(k.as_ptr()) };
+        self.slots[i] = (hash, k.as_ptr());
+        Ok(k)
+    }
+
+    /// Releases all references (only the occupied slots are visited).
+    fn clear(&mut self, a: &Api) {
+        for &i in &self.used {
+            let slot = &mut self.slots[i as usize];
+            // SAFETY: the cache owns one reference per occupied slot.
+            unsafe { (a.decref)(slot.1) };
+            slot.1 = core::ptr::null_mut();
+        }
+        self.used.clear();
     }
 }
 
@@ -344,6 +416,9 @@ struct PySink<'a> {
     a: &'a Api,
     hooks: Hooks,
     keys: KeyCache,
+    /// Short ASCII string values, used if `cache_values`.
+    strings: ValueCache,
+    cache_values: bool,
     global_keys: Option<std::sync::MutexGuard<'static, GlobalKeys>>,
     cbuf: Vec<u8>,
     /// Values of the arrays under construction (owned references).
@@ -353,12 +428,12 @@ struct PySink<'a> {
 impl Drop for PySink<'_> {
     fn drop(&mut self) {
         self.keys.clear(self.a);
+        self.strings.clear(self.a);
         self.values.clear();
         if self.keys.arena.capacity() <= 1 << 20 && self.values.capacity() <= 1 << 20 {
             let spare = (
-                core::mem::take(&mut self.keys.slots),
-                core::mem::take(&mut self.keys.arena),
-                core::mem::take(&mut self.keys.used),
+                core::mem::take(&mut self.keys),
+                core::mem::take(&mut self.strings),
                 core::mem::take(&mut self.values),
             );
             SPARE.with(|c| c.set(Some(spare)));
@@ -368,8 +443,8 @@ impl Drop for PySink<'_> {
 
 impl<'a> PySink<'a> {
     fn new(a: &'a Api, hooks: Hooks) -> Self {
-        let (slots, arena, used, values) = SPARE.with(|c| c.take()).unwrap_or_default();
-        PySink { a, hooks, keys: KeyCache { slots, arena, used }, global_keys: None, cbuf: Vec::new(), values }
+        let (keys, strings, values) = SPARE.with(|c| c.take()).unwrap_or_default();
+        PySink { a, hooks, keys, strings, cache_values: false, global_keys: None, cbuf: Vec::new(), values }
     }
 }
 
@@ -415,6 +490,18 @@ impl PySink<'_> {
             return r;
         }
         str_from_kind(self.a, kind, u)
+    }
+
+    /// A string value given as UTF-8: short ASCII ones through the value
+    /// cache.
+    #[inline(always)]
+    fn string_utf8(&mut self, s: &[u8], wtf8: bool) -> PyResult<PyRef> {
+        // Strings of one character are CPython's cached singletons anyway.
+        if self.cache_values && !wtf8 && (2..=VALUE_CACHE_MAX_LEN).contains(&s.len()) && esjson_core::scan::is_ascii(s)
+        {
+            return self.strings.get_or_create(self.a, s);
+        }
+        str_from(self.a, s, wtf8)
     }
 }
 
@@ -493,7 +580,7 @@ impl<'a> Sink for PySink<'a> {
     #[inline(always)]
     fn string(&mut self, s: Str<'_>, _pos: usize) -> PyResult<PyRef> {
         match s {
-            Str::Utf8 { bytes, wtf8 } => str_from(self.a, bytes, wtf8),
+            Str::Utf8 { bytes, wtf8 } => self.string_utf8(bytes, wtf8),
             Str::Latin1(u) => str_from_kind(self.a, 1, u),
             Str::Ucs2(u) => str_from_kind(self.a, 2, u),
             Str::Ucs4(u) => str_from_kind(self.a, 4, u),
@@ -781,6 +868,11 @@ fn parse_input(a: &Api, input: &Input<'_>, flags: u32, hooks: Hooks) -> Result<P
     let no_user_code = hooks.is_none() && a.flags & FLAG_FREE_THREADED == 0;
     // Tiny documents allocate too little to trigger a collection.
     let pause_gc = no_user_code && len >= GC_PAUSE_MIN_INPUT;
+    // Short string values are shared within larger documents with UTF-8
+    // input; tiny documents rarely repeat a value and only pay for the
+    // lookups, and code-unit input would first have to be converted.
+    sink.cache_values =
+        len >= VALUE_CACHE_MIN_INPUT && a.layout.has(super::fast::LAYOUT_STR) && matches!(input, Input::Utf8 { .. });
     // The same condition makes the process-wide key cache safe to use (see
     // `GlobalKeys`).
     // Large documents repeat their keys anyway (the per-call cache catches

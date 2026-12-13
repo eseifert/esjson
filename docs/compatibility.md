@@ -50,6 +50,7 @@ You can check the matrix against other libraries yourself with `python bench/com
 |---|---|---|
 | nesting depth | limited by the C stack / recursion limit (varies) | `RecursionError` beyond `esjson.get_max_depth()` (1024 by default; `esjson.set_max_depth(n)` to change) |
 | `dump(obj, fp)` | many `fp.write()` calls, partial output on error | one `fp.write()` call with the whole document, nothing written on error |
+| identity of equal string values from `loads` | every string value is a new object (`a[0] is a[1]` is `False` for `["ok", "ok"]`) | within one document of 4 KiB or more with UTF-8 input (`bytes`, ASCII `str`), equal ASCII values of 2 to 32 characters are one shared `str` object (`is` and `id()` can tell; `==`, hashing and every other operation are unaffected, as `str` is immutable). Keys are shared in both, as the stdlib's `memo` does |
 | `RecursionError` message for too deep input | version dependent ("maximum recursion depth exceeded …" or "Stack overflow …") | names the esjson limit |
 
 ## Extensions

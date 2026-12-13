@@ -34,6 +34,7 @@ Goals, in order: no memory-safety violation; never accept or produce something t
 | C stack (`dumps`) | CPython's own check | `Py_EnterRecursiveCall`, like the stdlib encoder |
 | integer digits | `sys.get_int_max_str_digits()` (4300) | `ValueError`, same as `int()`; prevents quadratic conversion (CVE-2020-10735) |
 | key cache | 1024 slots × keys ≤ 64 bytes, per call; plus one process-wide cache of the same size (GIL builds, inputs ≤ 64 KiB) | direct mapped: O(1) per key even for colliding keys (no hash flooding); every hit is verified by comparing the full key bytes |
+| value cache (`loads`) | 1024 slots × ASCII values of 2–32 bytes, per call, documents ≥ 4 KiB with UTF-8 input | direct mapped (O(1) per value), every hit verified by comparing the full bytes with the cached object's own characters; released at the end of the call |
 | circular references | ancestor set: linear scan for 32 levels, hash set beyond | O(1) per container even for deep structures |
 | memory | what the allocator grants | `MemoryError` (C API: `ESJSON_E_OUT_OF_MEMORY`) instead of aborting the process |
 

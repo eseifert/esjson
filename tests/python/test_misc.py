@@ -254,6 +254,24 @@ def test_key_cache_collisions_never_confuse_keys():
         esjson.set_key_cache(old)
 
 
+def test_value_cache_never_confuses_values():
+    # Short ASCII string values of documents from 4 KiB on share one str per
+    # value within the document. Values with the same cache hash (see the
+    # key test above), evicted slots and values next to escapes, surrogates
+    # and non-ASCII text must still come out exactly as in the stdlib.
+    first, second = "aaaaaaaabbbbbbbb", "AAAAAAAAcccccccc"
+    items = [first, second, "ab", "a\\u0062", "\\ud800", "\u00e9", "ab\\n", "x" * 32, "x" * 33]
+    items += [f"v{i}" for i in range(3000)]  # more values than slots
+    for doc in ("[" + ", ".join(f'"{v}"' for v in items * 2) + "]", json.dumps({"k": items * 2})):
+        assert len(doc) > 4096
+        for d in (doc, doc.encode("utf-8", "surrogatepass")):
+            assert esjson.loads(d) == json.loads(d)
+    # Sharing (documented in docs/compatibility.md) needs the str layout.
+    if esjson.NATIVE and not os.environ.get("ESJSON_NO_FASTPATH"):
+        r = esjson.loads(json.dumps(["status", "ok"] * 1000).encode())
+        assert r[0] is r[2] and r[1] is r[3]
+
+
 @pytest.mark.skipif(not esjson.NATIVE, reason="native backend")
 def test_fast_path_layouts_verified_and_switchable():
     from esjson import _native as n
