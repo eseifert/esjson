@@ -43,7 +43,9 @@ jobs:
         with: { persist-credentials: false }
       # Only a signed tag releases: GitHub must have verified its signature
       # (a GPG or SSH signing key of the tagger's account, matching email).
-      - name: The tag is signed and GitHub verified the signature
+      # Until 1.0 there are no release branches: the tagged commit must be on
+      # main (docs/releasing.md).
+      - name: The tag is signed, GitHub verified it, and it points into main
         if: startsWith(github.ref, 'refs/tags/')
         run: |
           ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME")
@@ -51,10 +53,16 @@ jobs:
             echo "::error::$GITHUB_REF_NAME is a lightweight tag; create a signed one (git tag -s)"
             exit 1
           fi
-          verification=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$(jq -r .object.sha <<<"$ref")" --jq .verification)
-          echo "$verification" | jq '{verified, reason}'
-          if [[ "$(jq -r .verified <<<"$verification")" != true ]]; then
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$(jq -r .object.sha <<<"$ref")")
+          jq '.verification | {verified, reason}' <<<"$tag"
+          if [[ "$(jq -r .verification.verified <<<"$tag")" != true ]]; then
             echo "::error::the signature of $GITHUB_REF_NAME is missing or not verified by GitHub"
+            exit 1
+          fi
+          commit=$(jq -r .object.sha <<<"$tag")
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$commit" --jq .status)
+          if [[ "$status" != identical && "$status" != behind ]]; then
+            echo "::error::$GITHUB_REF_NAME points to $commit, which is not on main ($status)"
             exit 1
           fi
         env: { GH_TOKEN: "${{ github.token }}" }
