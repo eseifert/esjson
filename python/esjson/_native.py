@@ -1,0 +1,307 @@
+"""ctypes binding to ``libesjson``.
+
+The shared library does not link against libpython. Instead, this module
+hands it a table with the addresses of the CPython C-API functions it needs
+(taken from :data:`ctypes.pythonapi`) and a few object pointers. All entry
+points are called through :class:`ctypes.PyDLL`, i.e. with the GIL held,
+and use ``py_object`` arguments/results, so no data is copied in Python.
+
+If the library cannot be found or fails its self-checks, :data:`available`
+is false and :mod:`esjson` transparently uses the standard library.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import json as _json
+import os
+import sys
+import sysconfig
+from ctypes import c_int, c_size_t, c_ssize_t, c_uint32, c_void_p, py_object
+
+__all__ = ["available", "load_error", "Signal"]
+
+ABI_VERSION = 4
+FLAG_FREE_THREADED = 1
+FLAG_ADD_NOTES = 2
+FLAG_EMPTY_DICT_SHORTCUT = 4
+FLAG_DICT_ITEMS_SNAPSHOT = 8
+
+
+class Signal(Exception):
+    """Private: raised by the native code to hand control back to Python.
+
+    ``args`` is ``(code, char_pos, alt_char_pos)``; code 0 means "use the
+    reference implementation", 100 "UTF-8 BOM", others are parse errors.
+    """
+
+
+# --------------------------------------------------------------------------
+# Helpers called from native code
+# --------------------------------------------------------------------------
+
+def _raise(code, obj):
+    """Raise the exact stdlib exception for an encoder error ``code``."""
+    if code == 1:  # bad key type: let the stdlib format its exact message
+        _json.dumps({obj: None})
+        raise TypeError(f"keys must be str, int, float, bool or None, not {type(obj).__name__}")
+    if code == 2:
+        raise ValueError("Circular reference detected")
+    if code == 3:  # non-finite float with allow_nan=False
+        _json.dumps(obj, allow_nan=False)
+        raise ValueError("Out of range float values are not JSON compliant: " + repr(obj))
+    if code == 4:
+        raise ValueError("items must return 2-tuples")
+    if code == 5:
+        raise RecursionError("maximum recursion depth exceeded while encoding a JSON object")
+    raise SystemError("esjson: internal error (please report this bug)")
+
+
+def _type_name(tp):
+    name = getattr(tp, "__fully_qualified_name__", None)
+    if name is None:
+        mod = getattr(tp, "__module__", "builtins")
+        name = tp.__qualname__ if mod in ("builtins", "__main__") else f"{mod}.{tp.__qualname__}"
+    return name
+
+
+def _note(exc, kind, container, key):
+    """Add a CPython 3.14 style note to ``exc``."""
+    name = _type_name(type(container))
+    if kind == 0:
+        exc.add_note(f"when serializing {name} item {key}")
+    elif kind == 1:
+        exc.add_note(f"when serializing {name} item {key!r}")
+    else:
+        exc.add_note(f"when serializing {name} object")
+
+
+_default_default = _json.JSONEncoder().default
+
+# --------------------------------------------------------------------------
+# Function table
+# --------------------------------------------------------------------------
+
+_FUNCS = [
+    ("incref", "Py_IncRef"),
+    ("decref", "Py_DecRef"),
+    ("err_occurred", "PyErr_Occurred"),
+    ("err_set_object", "PyErr_SetObject"),
+    ("err_clear", "PyErr_Clear"),
+    ("unicode_from_string_and_size", "PyUnicode_FromStringAndSize"),
+    ("unicode_decode_utf8", "PyUnicode_DecodeUTF8"),
+    ("unicode_as_utf8_and_size", "PyUnicode_AsUTF8AndSize"),
+    ("unicode_as_encoded_string", "PyUnicode_AsEncodedString"),
+    ("bytes_from_string_and_size", "PyBytes_FromStringAndSize"),
+    ("bytes_as_string", "PyBytes_AsString"),
+    ("bytes_size", "PyBytes_Size"),
+    ("long_from_long_long", "PyLong_FromLongLong"),
+    ("long_from_string", "PyLong_FromString"),
+    ("long_as_long_long_and_overflow", "PyLong_AsLongLongAndOverflow"),
+    ("number_index", "PyNumber_Index"),
+    ("object_str", "PyObject_Str"),
+    ("float_from_double", "PyFloat_FromDouble"),
+    ("float_as_double", "PyFloat_AsDouble"),
+    ("list_new", "PyList_New"),
+    ("list_append", "PyList_Append"),
+    ("list_size", "PyList_Size"),
+    ("list_get_item", "PyList_GetItem"),
+    ("list_set_item", "PyList_SetItem"),
+    ("list_sort", "PyList_Sort"),
+    ("tuple_new", "PyTuple_New"),
+    ("tuple_set_item", "PyTuple_SetItem"),
+    ("tuple_size", "PyTuple_Size"),
+    ("tuple_get_item", "PyTuple_GetItem"),
+    ("dict_new", "PyDict_New"),
+    ("dict_set_item", "PyDict_SetItem"),
+    ("dict_next", "PyDict_Next"),
+    ("dict_size", "PyDict_Size"),
+    ("mapping_items", "PyMapping_Items"),
+    ("sequence_list", "PySequence_List"),
+    ("object_call_object", "PyObject_CallObject"),
+    ("type_get_flags", "PyType_GetFlags"),
+    ("type_is_subtype", "PyType_IsSubtype"),
+    ("cfunction_new_ex", "PyCFunction_NewEx"),
+    ("enter_recursive_call", "Py_EnterRecursiveCall"),
+    ("leave_recursive_call", "Py_LeaveRecursiveCall"),
+    ("gc_disable", "PyGC_Disable"),
+    ("gc_enable", "PyGC_Enable"),
+]
+
+_OBJECTS = [
+    "none", "true_", "false_", "str_type", "bytes_type", "int_type", "float_type",
+    "list_type", "tuple_type", "dict_type", "signal_type", "raise_fn", "note_fn", "default_fn",
+]
+
+
+class _RawApi(ctypes.Structure):
+    _fields_ = (
+        [("struct_size", c_size_t), ("abi_version", c_uint32), ("flags", c_uint32), ("ob_type_offset", c_ssize_t)]
+        + [(name, c_void_p) for name in _OBJECTS]
+        + [("err_get_raised", c_void_p), ("err_set_raised", c_void_p), ("list_get_item_ref", c_void_p),
+           ("frozendict_type", c_void_p), ("cs_begin", c_void_p), ("cs_end", c_void_p)]
+        + [(field, c_void_p) for field, _ in _FUNCS]
+    )
+
+
+class _ProbeDict(dict):
+    def items(self):
+        return [("k", 1)]
+
+
+def _probe_stdlib():
+    """Detect version-specific behaviour of the installed stdlib encoder so
+    that esjson reproduces it exactly (it changes between patch releases)."""
+    flags = 0
+    try:
+        _json.dumps([object()])
+    except TypeError as e:
+        if getattr(e, "__notes__", None):
+            flags |= FLAG_ADD_NOTES
+    if _json.dumps(_ProbeDict()) == "{}":
+        flags |= FLAG_EMPTY_DICT_SHORTCUT
+    probe = {"a": object(), "b": 0}
+
+    def grow(_):
+        probe["c"] = 0  # visible to PyDict_Next, not to an items() snapshot
+        return None
+
+    if '"c"' not in _json.dumps(probe, default=grow):
+        flags |= FLAG_DICT_ITEMS_SNAPSHOT
+    return flags
+
+
+def _func_addr(name):
+    fn = getattr(ctypes.pythonapi, name, None)
+    return None if fn is None else ctypes.cast(fn, c_void_p).value
+
+
+def _ob_type_offset():
+    """Locate ``ob_type`` in the object header of this interpreter build,
+    verified on several (large) objects so that the probe reads stay in
+    bounds."""
+    samples = [list(range(8)), {"a": 1}, "x" * 200, 2**300, b"y" * 200, (1, 2, 3, 4, 5, 6, 7), 1.5j]
+    found = []
+    for off in range(0, 64, ctypes.sizeof(c_void_p)):
+        if all(c_void_p.from_address(id(o) + off).value == id(type(o)) for o in samples):
+            found.append(off)
+    return found[0] if len(found) == 1 else None
+
+
+def _library_candidates():
+    here = os.path.dirname(os.path.abspath(__file__))
+    if sys.platform == "win32":
+        name = "esjson.dll"
+    elif sys.platform == "darwin":
+        name = "libesjson.dylib"
+    else:
+        name = "libesjson.so"
+    # Explicit override (ignored under -E / -I), then the packaged copy, then
+    # a development build in the source checkout.
+    if not sys.flags.ignore_environment:
+        env = os.environ.get("ESJSON_LIBRARY")
+        if env:
+            yield os.path.abspath(env)
+    yield os.path.join(here, name)
+    root = os.path.dirname(os.path.dirname(here))
+    if os.path.isfile(os.path.join(root, "Cargo.toml")):
+        for profile in ("release", "debug"):
+            yield os.path.join(root, "target", profile, name)
+
+
+def _in_main_interpreter():
+    """False inside a subinterpreter (the function table and helper objects
+    are process-wide, so the native backend must not be shared)."""
+    for name in ("_interpreters", "_xxsubinterpreters"):
+        try:
+            mod = __import__(name)
+            cur, main = mod.get_current(), mod.get_main()
+        except Exception:  # noqa: BLE001 - module/API differs between versions
+            continue
+        cur = cur[0] if isinstance(cur, tuple) else cur
+        main = main[0] if isinstance(main, tuple) else main
+        return int(cur) == int(main)
+    return True
+
+
+def _load():
+    if sys.implementation.name != "cpython":
+        raise ImportError("esjson's native backend requires CPython")
+    if not _in_main_interpreter():
+        raise ImportError("esjson's native backend is not available in subinterpreters")
+    path = next((p for p in _library_candidates() if os.path.isfile(p)), None)
+    if path is None:
+        raise ImportError("libesjson not found")
+    lib = ctypes.PyDLL(path)
+
+    size = c_size_t(0)
+    lib.esjson_py_abi.argtypes = [ctypes.POINTER(c_size_t)]
+    lib.esjson_py_abi.restype = c_uint32
+    if lib.esjson_py_abi(ctypes.byref(size)) != ABI_VERSION or size.value != ctypes.sizeof(_RawApi):
+        raise ImportError(f"libesjson ABI mismatch ({path})")
+
+    offset = _ob_type_offset()
+    if offset is None:
+        raise ImportError("cannot locate ob_type in the object header")
+
+    raw = _RawApi()
+    raw.struct_size = ctypes.sizeof(_RawApi)
+    raw.abi_version = ABI_VERSION
+    flags = 0
+    if sysconfig.get_config_var("Py_GIL_DISABLED"):
+        flags |= FLAG_FREE_THREADED
+    flags |= _probe_stdlib()
+    raw.flags = flags
+    raw.ob_type_offset = offset
+    objects = {
+        "none": None, "true_": True, "false_": False, "str_type": str, "bytes_type": bytes,
+        "int_type": int, "float_type": float, "list_type": list, "tuple_type": tuple,
+        "dict_type": dict, "signal_type": Signal, "raise_fn": _raise, "note_fn": _note,
+        "default_fn": _default_default,
+    }
+    for name in _OBJECTS:
+        setattr(raw, name, id(objects[name]))
+    raw.err_get_raised = _func_addr("PyErr_GetRaisedException")
+    raw.err_set_raised = _func_addr("PyErr_SetRaisedException")
+    raw.list_get_item_ref = _func_addr("PyList_GetItemRef")
+    fd = getattr(__import__("builtins"), "frozendict", None)
+    raw.frozendict_type = id(fd) if isinstance(fd, type) else None
+    if fd is not None:
+        objects["frozendict_type"] = fd
+    raw.cs_begin = _func_addr("PyCriticalSection_Begin")
+    raw.cs_end = _func_addr("PyCriticalSection_End")
+    for field, sym in _FUNCS:
+        addr = _func_addr(sym)
+        if addr is None:
+            raise ImportError(f"CPython symbol {sym} not available")
+        setattr(raw, field, addr)
+
+    lib.esjson_py_init.argtypes = [ctypes.POINTER(_RawApi), c_size_t]
+    lib.esjson_py_init.restype = c_int
+    if lib.esjson_py_init(ctypes.byref(raw), ctypes.sizeof(_RawApi)) != 0:
+        raise ImportError("libesjson rejected the CPython function table")
+    # Keep the helper objects alive (the library also holds references).
+    lib._esjson_keepalive = objects
+
+    lib.esjson_py_functions.argtypes = []
+    lib.esjson_py_functions.restype = py_object
+    names = ("loads_default", "loads", "raw_decode", "dumps_default", "dumps")
+    funcs = dict(zip(names, lib.esjson_py_functions()))
+
+    lib.esjson_py_set_max_depth.argtypes = [c_size_t]
+    lib.esjson_py_set_max_depth.restype = None
+    lib.esjson_py_get_max_depth.argtypes = []
+    lib.esjson_py_get_max_depth.restype = c_size_t
+    funcs["set_max_depth"] = lib.esjson_py_set_max_depth
+    funcs["get_max_depth"] = lib.esjson_py_get_max_depth
+    return path, funcs
+
+
+try:
+    library_path, funcs = _load()
+    available = True
+    load_error = None
+except (ImportError, OSError, AttributeError) as exc:  # pragma: no cover - depends on platform
+    library_path, funcs = None, {}
+    available = False
+    load_error = exc

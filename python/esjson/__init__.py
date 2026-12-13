@@ -1,0 +1,404 @@
+"""esjson — a fast, memory-safe drop-in replacement for :mod:`json`.
+
+Usage::
+
+    import esjson as json
+
+    json.loads('{"a": [1, 2.5, null]}')
+    json.dumps({"a": 1}, indent=2, sort_keys=True)
+
+The API, the output and the exceptions are those of the standard library
+(:func:`loads`, :func:`load`, :func:`dumps`, :func:`dump`,
+:class:`JSONDecoder`, :class:`JSONEncoder`, :class:`JSONDecodeError`). The
+work is done by a Rust core (``libesjson``) loaded with :mod:`ctypes`.
+Calls whose behaviour depends on user code (custom ``cls`` overriding
+``iterencode``/``raw_decode``/``scan_once``) and inputs that need the
+reference implementation (UTF-16/32 bytes, invalid UTF-8) are delegated to
+the standard library, so behaviour is identical in every case.
+
+Differences from :mod:`json` (both deliberate, for safety):
+
+* Nesting deeper than :func:`get_max_depth` (default 1024) raises
+  :class:`RecursionError` instead of depending on the C stack.
+* :func:`dump` writes the document with a single ``fp.write`` call (or none
+  at all if encoding fails) instead of many small chunks.
+"""
+
+from __future__ import annotations
+
+import json as _json
+import sys as _sys
+
+from . import _native
+
+__all__ = ["dump", "dumps", "load", "loads", "JSONDecoder", "JSONDecodeError", "JSONEncoder"]
+__version__ = "0.1.0"
+
+JSONDecodeError = _json.JSONDecodeError
+detect_encoding = _json.detect_encoding
+# Aliases so that ``esjson.decoder.JSONDecodeError`` etc. keep working.
+decoder = _json.decoder
+encoder = _json.encoder
+scanner = _json.scanner
+
+#: True when the native backend is in use (False: pure stdlib fallback).
+NATIVE = _native.available
+
+_Signal = _native.Signal
+if NATIVE:
+    _f = _native.funcs
+    _c_loads_default, _c_loads, _c_raw_decode = _f["loads_default"], _f["loads"], _f["raw_decode"]
+    _c_dumps_default, _c_dumps = _f["dumps_default"], _f["dumps"]
+    del _f
+_StdEncoder = _json.JSONEncoder
+_StdDecoder = _json.JSONDecoder
+_c_scanner_type = getattr(_json.scanner, "c_make_scanner", None)
+_default_parse_constant = _json.decoder.JSONDecoder().parse_constant
+#: The installed stdlib supports ``array_hook`` (CPython >= 3.15).
+_HAS_ARRAY_HOOK = "array_hook" in (_json.loads.__kwdefaults__ or {})
+
+_MESSAGES = {
+    1: "Expecting value",
+    2: "Expecting property name enclosed in double quotes",
+    3: "Expecting ':' delimiter",
+    4: "Expecting ',' delimiter",
+    5: "Illegal trailing comma before end of object",
+    6: "Illegal trailing comma before end of array",
+    7: "Unterminated string starting at",
+    8: "Invalid control character at",
+    9: "Invalid \\escape",
+    10: "Invalid \\uXXXX escape",
+    11: "Extra data",
+}
+
+
+def _probe_trailing_comma():
+    try:
+        _json.loads("[1,]")
+    except JSONDecodeError as e:
+        return not e.msg.startswith("Illegal trailing comma")
+    return False  # pragma: no cover
+
+
+_LEGACY_TRAILING_COMMA = _probe_trailing_comma()
+
+# dumps flags (must match crates/esjson-capi/src/python/dumps.rs)
+_D_ASCII, _D_ALLOW_NAN, _D_SORT_KEYS, _D_SKIPKEYS, _D_CHECK_CIRCULAR, _D_BYTES = 1, 2, 4, 8, 16, 32
+_L_STRICT = 1
+
+
+def get_max_depth() -> int:
+    """Maximum nesting depth accepted by :func:`loads` and :func:`dumps`."""
+    return _native.funcs["get_max_depth"]() if NATIVE else _sys.getrecursionlimit()
+
+
+def set_max_depth(depth: int) -> None:
+    """Set the maximum nesting depth (process wide, at least 1)."""
+    if not isinstance(depth, int) or depth < 1:
+        raise ValueError("depth must be a positive int")
+    if NATIVE:
+        _native.funcs["set_max_depth"](depth)
+
+
+# --------------------------------------------------------------------------
+# Decoding
+# --------------------------------------------------------------------------
+
+def _as_text(s):
+    """The ``doc`` stdlib reports in errors (bytes are decoded first)."""
+    if isinstance(s, str):
+        return s
+    return s.decode(detect_encoding(s), "surrogatepass")
+
+
+def _decode_error(sig, s):
+    code, pos, alt = sig.args
+    doc = _as_text(s)
+    if code == 100:
+        return JSONDecodeError("Unexpected UTF-8 BOM (decode using utf-8-sig)", doc, 0)
+    if code == 12:
+        return RecursionError(
+            f"maximum nesting depth ({get_max_depth()}) exceeded while decoding a JSON document"
+        )
+    if _LEGACY_TRAILING_COMMA and code in (5, 6):
+        msg = _MESSAGES[2] if code == 5 else _MESSAGES[1]
+        return JSONDecodeError(msg, doc, alt)
+    msg = _MESSAGES.get(code)
+    if msg is None:  # pragma: no cover - not produced by the parser
+        return ValueError(f"esjson: unexpected status {code}")
+    return JSONDecodeError(msg, doc, pos)
+
+
+def _normalize_input(s):
+    """Inputs the native code does not take directly, converted the way
+    :func:`json.loads` converts them (raising the same exceptions)."""
+    if isinstance(s, str):
+        return str.__str__(s)  # str subclass -> exact str
+    if not isinstance(s, (bytes, bytearray)):
+        raise TypeError(f"the JSON object must be str, bytes or bytearray, not {s.__class__.__name__}")
+    return s.decode(detect_encoding(s), "surrogatepass")
+
+
+def _native_loads(s, flags, hooks):
+    try:
+        return _c_loads(s, flags, hooks)
+    except _Signal as sig:
+        if sig.args[0] != 0:
+            raise _decode_error(sig, s) from None
+    # Fallback: convert like the stdlib, then parse the resulting str.
+    text = _normalize_input(s)
+    try:
+        return _c_loads(text, flags, hooks)
+    except _Signal as sig:
+        if sig.args[0] == 0:  # pragma: no cover - exact str never falls back
+            raise SystemError("esjson: unexpected fallback") from None
+        raise _decode_error(sig, text) from None
+
+
+def _make_hooks(object_hook, object_pairs_hook, parse_float, parse_int, parse_constant, array_hook=None):
+    if parse_float is float:
+        parse_float = None
+    if parse_int is int:
+        parse_int = None
+    if parse_constant == _default_parse_constant:
+        parse_constant = None
+    if (object_hook is None and object_pairs_hook is None and parse_float is None and parse_int is None
+            and parse_constant is None and array_hook is None):
+        return None
+    return (object_hook, object_pairs_hook, parse_float, parse_int, parse_constant, array_hook)
+
+
+def _scanner_config(dec):
+    """(flags, hooks) of a decoder whose ``scan_once`` is the stdlib C
+    scanner, read from the scanner itself (it snapshots the attributes when
+    the decoder is created, so this is exactly what the stdlib would use);
+    None if the decoder is customised beyond that."""
+    sc = getattr(dec, "scan_once", None)
+    if _c_scanner_type is None or type(sc) is not _c_scanner_type:
+        return None
+    hooks = _make_hooks(sc.object_hook, sc.object_pairs_hook, sc.parse_float, sc.parse_int, sc.parse_constant,
+                        getattr(sc, "array_hook", None))
+    return (_L_STRICT if sc.strict else 0), hooks
+
+
+def _fast_decoder_class(cls):
+    return (
+        isinstance(cls, type)
+        and issubclass(cls, _StdDecoder)
+        and cls.decode in (_StdDecoder.decode, JSONDecoder.decode)
+        and cls.raw_decode in (_StdDecoder.raw_decode, JSONDecoder.raw_decode)
+    )
+
+
+def loads(s, *, cls=None, object_hook=None, parse_float=None, parse_int=None,
+          parse_constant=None, object_pairs_hook=None, array_hook=None, **kw):
+    """Deserialize ``s`` (a ``str``, ``bytes`` or ``bytearray`` instance
+    containing a JSON document) to a Python object. See :func:`json.loads`.
+
+    ``array_hook`` is only accepted where the standard library accepts it
+    (CPython >= 3.15); elsewhere it raises the same ``TypeError``."""
+    if array_hook is not None and not _HAS_ARRAY_HOOK:
+        kw["array_hook"] = array_hook  # let the stdlib classes reject it
+        array_hook = None
+    if (cls is None and object_hook is None and parse_float is None and parse_int is None
+            and parse_constant is None and object_pairs_hook is None and array_hook is None and not kw):
+        if NATIVE:
+            try:
+                return _c_loads_default(s)
+            except _Signal as sig:
+                if sig.args[0] != 0:
+                    raise _decode_error(sig, s) from None
+            return _native_loads(_normalize_input(s), _L_STRICT, None)
+        return _json.loads(s)
+
+    if NATIVE and cls is None and set(kw) <= {"strict"}:
+        hooks = _make_hooks(object_hook, object_pairs_hook, parse_float or float, parse_int or int,
+                            parse_constant or _default_parse_constant, array_hook)
+        flags = _L_STRICT if kw.get("strict", True) else 0
+        return _native_loads(s, flags, hooks)
+
+    if cls is None:
+        cls = JSONDecoder
+    if object_hook is not None:
+        kw["object_hook"] = object_hook
+    if object_pairs_hook is not None:
+        kw["object_pairs_hook"] = object_pairs_hook
+    if parse_float is not None:
+        kw["parse_float"] = parse_float
+    if parse_int is not None:
+        kw["parse_int"] = parse_int
+    if parse_constant is not None:
+        kw["parse_constant"] = parse_constant
+    if array_hook is not None:
+        kw["array_hook"] = array_hook
+    if NATIVE and _fast_decoder_class(cls):
+        dec = cls(**kw)
+        cfg = _scanner_config(dec)
+        if cfg is not None:
+            return _native_loads(s, cfg[0], cfg[1])
+        return dec.decode(_normalize_input(s))
+    if not isinstance(s, str):
+        s = _normalize_input(s)
+    return cls(**kw).decode(s)
+
+
+def load(fp, *, cls=None, object_hook=None, parse_float=None, parse_int=None,
+         parse_constant=None, object_pairs_hook=None, array_hook=None, **kw):
+    """Deserialize ``fp`` (a ``.read()``-supporting file-like object) to a
+    Python object. See :func:`json.load`."""
+    return loads(fp.read(), cls=cls, object_hook=object_hook, parse_float=parse_float,
+                 parse_int=parse_int, parse_constant=parse_constant,
+                 object_pairs_hook=object_pairs_hook, array_hook=array_hook, **kw)
+
+
+class JSONDecoder(_StdDecoder):
+    """:class:`json.JSONDecoder` with native ``decode``/``raw_decode``."""
+
+    def decode(self, s, _w=_json.decoder.WHITESPACE.match):
+        if NATIVE and type(s) is str and type(self).raw_decode in (_StdDecoder.raw_decode, JSONDecoder.raw_decode):
+            cfg = _scanner_config(self)
+            if cfg is not None:
+                return _native_loads(s, cfg[0], cfg[1])
+        return super().decode(s, _w)
+
+    def raw_decode(self, s, idx=0):
+        if NATIVE and type(s) is str and type(idx) is int and 0 <= idx:
+            cfg = _scanner_config(self)
+            if cfg is not None:
+                if idx >= len(s):
+                    raise JSONDecodeError("Expecting value", s, idx) from None
+                try:
+                    return _c_raw_decode(s, idx, cfg[0], cfg[1])
+                except _Signal as sig:
+                    if sig.args[0] != 0:
+                        raise _decode_error(sig, s) from None
+        return super().raw_decode(s, idx)
+
+
+# --------------------------------------------------------------------------
+# Encoding
+# --------------------------------------------------------------------------
+
+def _encode(obj, skipkeys, ensure_ascii, check_circular, allow_nan, indent,
+            item_separator, key_separator, default, sort_keys, as_bytes=False):
+    """Native encoding with explicit encoder settings, or None when a
+    setting has a type the native code does not take (the caller then uses
+    the stdlib, which raises the appropriate error or handles it)."""
+    if indent is not None and not isinstance(indent, str):
+        if not isinstance(indent, int):
+            return None
+        indent = " " * indent
+    if not isinstance(item_separator, str) or not isinstance(key_separator, str):
+        return None
+    flags = (
+        (_D_ASCII if ensure_ascii else 0)
+        | (_D_ALLOW_NAN if allow_nan else 0)
+        | (_D_SORT_KEYS if sort_keys else 0)
+        | (_D_SKIPKEYS if skipkeys else 0)
+        | (_D_CHECK_CIRCULAR if check_circular else 0)
+        | (_D_BYTES if as_bytes else 0)
+    )
+    return _c_dumps(obj, (flags, indent, item_separator, key_separator, default))
+
+
+def _encode_with(enc, obj, as_bytes=False):
+    return _encode(obj, enc.skipkeys, enc.ensure_ascii, enc.check_circular, enc.allow_nan, enc.indent,
+                   enc.item_separator, enc.key_separator, enc.default, enc.sort_keys, as_bytes)
+
+
+def _fast_encoder_class(cls):
+    return (
+        isinstance(cls, type)
+        and issubclass(cls, _StdEncoder)
+        and cls.encode in (_StdEncoder.encode, JSONEncoder.encode)
+        and cls.iterencode is _StdEncoder.iterencode
+    )
+
+
+class JSONEncoder(_StdEncoder):
+    """:class:`json.JSONEncoder` with a native ``encode``."""
+
+    def encode(self, o):
+        if NATIVE and type(self).iterencode is _StdEncoder.iterencode:
+            r = _encode_with(self, o)
+            if r is not None:
+                return r
+        return super().encode(o)
+
+
+def dumps(obj, *, skipkeys=False, ensure_ascii=True, check_circular=True,
+          allow_nan=True, cls=None, indent=None, separators=None,
+          default=None, sort_keys=False, **kw):
+    """Serialize ``obj`` to a JSON formatted ``str``. See :func:`json.dumps`."""
+    if NATIVE and cls is None and not kw:
+        if (not skipkeys and ensure_ascii and check_circular and allow_nan and indent is None
+                and separators is None and default is None and not sort_keys):
+            return _c_dumps_default(obj)
+        if separators is not None:
+            item_separator, key_separator = separators
+        elif indent is not None:
+            item_separator, key_separator = ",", ": "
+        else:
+            item_separator, key_separator = ", ", ": "
+        r = _encode(obj, skipkeys, ensure_ascii, check_circular, allow_nan, indent,
+                    item_separator, key_separator, default, sort_keys)
+        if r is not None:
+            return r
+    if cls is None:
+        cls = JSONEncoder
+    enc = cls(skipkeys=skipkeys, ensure_ascii=ensure_ascii, check_circular=check_circular,
+              allow_nan=allow_nan, indent=indent, separators=separators, default=default,
+              sort_keys=sort_keys, **kw)
+    if NATIVE and _fast_encoder_class(cls):
+        r = _encode_with(enc, obj)
+        if r is not None:
+            return r
+    return enc.encode(obj)
+
+
+def dump(obj, fp, *, skipkeys=False, ensure_ascii=True, check_circular=True,
+         allow_nan=True, cls=None, indent=None, separators=None,
+         default=None, sort_keys=False, **kw):
+    """Serialize ``obj`` as a JSON formatted stream to ``fp`` (a
+    ``.write()``-supporting file-like object). See :func:`json.dump`."""
+    if cls is None or _fast_encoder_class(cls):
+        fp.write(dumps(obj, skipkeys=skipkeys, ensure_ascii=ensure_ascii, check_circular=check_circular,
+                       allow_nan=allow_nan, cls=cls, indent=indent, separators=separators,
+                       default=default, sort_keys=sort_keys, **kw))
+        return
+    iterable = cls(skipkeys=skipkeys, ensure_ascii=ensure_ascii, check_circular=check_circular,
+                   allow_nan=allow_nan, indent=indent, separators=separators, default=default,
+                   sort_keys=sort_keys, **kw).iterencode(obj)
+    for chunk in iterable:
+        fp.write(chunk)
+
+
+# --------------------------------------------------------------------------
+# Extensions (not part of the json API)
+# --------------------------------------------------------------------------
+
+def dumpb(obj, *, skipkeys=False, ensure_ascii=True, check_circular=True,
+          allow_nan=True, indent=None, separators=None, default=None, sort_keys=False) -> bytes:
+    """Like :func:`dumps` but returns UTF-8 encoded ``bytes`` (saves the
+    final ``str`` construction)."""
+    if NATIVE:
+        if separators is not None:
+            item_separator, key_separator = separators
+        elif indent is not None:
+            item_separator, key_separator = ",", ": "
+        else:
+            item_separator, key_separator = ", ", ": "
+        r = _encode(obj, skipkeys, ensure_ascii, check_circular, allow_nan, indent,
+                    item_separator, key_separator, default, sort_keys, as_bytes=True)
+        if r is not None:
+            return r
+    return dumps(obj, skipkeys=skipkeys, ensure_ascii=ensure_ascii, check_circular=check_circular,
+                 allow_nan=allow_nan, indent=indent, separators=separators, default=default,
+                 sort_keys=sort_keys).encode("utf-8", "surrogatepass")
+
+
+def patch_stdlib() -> None:
+    """Make the standard :mod:`json` module use esjson for ``loads``,
+    ``load``, ``dumps`` and ``dump`` (affects every library in the process).
+    """
+    _json.loads, _json.load, _json.dumps, _json.dump = loads, load, dumps, dump

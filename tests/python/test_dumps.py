@@ -1,0 +1,297 @@
+"""Differential tests: esjson.dumps must behave exactly like json.dumps."""
+
+import collections
+import decimal
+import enum
+import io
+import json
+import math
+import random
+
+import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
+import esjson
+from conftest import outcome
+
+
+class IntE(enum.IntEnum):
+    A = 1
+
+
+class StrE(str, enum.Enum):
+    S = "s"
+
+
+class FloatE(float, enum.Enum):
+    F = 1.5
+
+
+class MyInt(int):
+    def __repr__(self):
+        return "MyInt!"
+
+    __str__ = __repr__
+
+
+class MyFloat(float):
+    def __repr__(self):
+        return "MyFloat!"
+
+
+class MyStr(str):
+    def __str__(self):
+        return "MyStr!"
+
+
+class MyList(list):
+    def __iter__(self):
+        return iter(["overridden"])
+
+
+class MyDict(dict):
+    def items(self):
+        return [("x", 1), ("y", 2)]
+
+
+class MyTuple(tuple):
+    pass
+
+
+SAMPLES = [
+    None, True, False, 0, -1, 1, 2**63 - 1, -(2**63), 2**63, 2**64, -(2**64), 10**100, 0.0, -0.0, 1.5, 0.1,
+    1e16, 1e15, 1e-5, 1e-4, 5e-324, 1.7976931348623157e308, 123456789.123456789, float("nan"), float("inf"),
+    float("-inf"), "", "abc", "é€😀", "\x00\x1f\x7f\x80", "  ", '"\\/\b\f\n\r\t', "\ud800", "a\udfffb",
+    "😀", [], {}, (), [1, [2, [3, []]]], (1, (2,)), {"a": {"b": {}}},
+    {"b": 1, "a": 2, "é": 3, "A": 4, "": 5}, {1: "int", 2.5: "float", True: "t", False: "f", None: "n"},
+    {-0.0: 1, float("nan"): 2, float("inf"): 3}, {10**30: "big"}, IntE.A, StrE.S, FloatE.F, MyInt(5),
+    MyInt(10**30), MyFloat(2.5), MyStr("sub"), MyList([1, 2]), MyDict(a=0), MyDict(), MyTuple((1, 2)),
+    collections.OrderedDict([("z", 1), ("a", 2)]), {StrE.S: 1, IntE.A: 2, MyStr("k"): 3, MyInt(7): 4},
+    [{"id": i, "v": [i * 0.5, str(i)]} for i in range(50)],
+]
+
+OPTIONS = [
+    {},
+    {"ensure_ascii": False},
+    {"indent": 2},
+    {"indent": 0},
+    {"indent": -1},
+    {"indent": "\t"},
+    {"indent": "→"},
+    {"indent": True},
+    {"separators": (",", ":")},
+    {"separators": (" , ", " : "), "indent": 1},
+    {"separators": ("é", "ü"), "ensure_ascii": False},
+    {"sort_keys": True},
+    {"sort_keys": True, "indent": 3, "ensure_ascii": False},
+    {"allow_nan": False},
+    {"skipkeys": True},
+    {"check_circular": False},
+    {"default": repr},
+]
+
+
+@pytest.mark.parametrize("opts", OPTIONS, ids=[repr(o) for o in OPTIONS])
+@pytest.mark.parametrize("i", range(len(SAMPLES)))
+def test_samples(i, opts, check_dumps):
+    check_dumps(SAMPLES[i], **opts)
+    check_dumps([SAMPLES[i], {"k": SAMPLES[i]}], **opts)
+
+
+def test_errors(check_dumps):
+    check_dumps(object())
+    check_dumps([1, {"a": [object()]}])
+    check_dumps({"a": {1: {(1, 2): 3}}})
+    check_dumps({(1, 2): 3}, skipkeys=True)
+    check_dumps({"x": [float("nan")]}, allow_nan=False)
+    check_dumps({float("inf"): 1}, allow_nan=False)
+    check_dumps({b"bytes": 1})
+    check_dumps(b"bytes")
+    check_dumps({1j: 2})
+    check_dumps({"a": 1, 2: 3}, sort_keys=True)
+    check_dumps({decimal.Decimal(1): 2})
+    check_dumps(decimal.Decimal("1.5"))
+    check_dumps({"a": 1, "b": set()}, default=list)
+    check_dumps([set()], default=lambda o: (_ for _ in ()).throw(ValueError("nope")))
+    check_dumps(10**5000)
+    check_dumps({10**5000: 1})
+    check_dumps("x", indent=2.5)
+    check_dumps([1], separators=(b",", b":"))
+    check_dumps([1], separators=(",",))
+    check_dumps([1], indent=[1])
+
+
+def test_circular(check_dumps):
+    a = []
+    a.append(a)
+    check_dumps(a)
+    d = {}
+    d["d"] = d
+    check_dumps(d)
+    check_dumps([d])
+
+    class Node:
+        pass
+
+    n = Node()
+    check_dumps(n, default=lambda o: o)
+    check_dumps(n, default=lambda o: [o])
+    shared = [1, 2]
+    check_dumps([shared, shared, {"a": shared}])
+
+
+def test_circular_without_check_is_bounded():
+    a = []
+    a.append(a)
+    with pytest.raises(RecursionError):
+        esjson.dumps(a, check_circular=False)
+
+    class Node:
+        pass
+
+    with pytest.raises(RecursionError):
+        esjson.dumps(Node(), default=lambda o: Node(), check_circular=False)
+    with pytest.raises(RecursionError):
+        esjson.dumps(Node(), default=lambda o: Node())
+
+
+def test_default_and_cls(check_dumps):
+    class Point:
+        def __init__(self, x, y):
+            self.x, self.y = x, y
+
+    def default(o):
+        if isinstance(o, Point):
+            return {"x": o.x, "y": o.y}
+        if isinstance(o, set):
+            return sorted(o)
+        raise TypeError("nope")
+
+    data = {"p": Point(1, 2), "s": {3, 1, 2}, "nested": [Point(Point(0, 0), [1])]}
+    check_dumps(data, default=default)
+    check_dumps(data, default=default, indent=2, sort_keys=True)
+
+    class Enc(json.JSONEncoder):
+        def default(self, o):
+            return default(o)
+
+    class EsEnc(esjson.JSONEncoder):
+        def default(self, o):
+            return default(o)
+
+    class IterEnc(json.JSONEncoder):
+        def iterencode(self, o, _one_shot=False):
+            yield "custom"
+
+    class EncodeEnc(json.JSONEncoder):
+        def encode(self, o):
+            return "encode-override"
+
+    class InitEnc(json.JSONEncoder):
+        def __init__(self, **kw):
+            kw["sort_keys"] = True
+            kw["indent"] = 1
+            super().__init__(**kw)
+
+    for cls in (Enc, EsEnc, IterEnc, EncodeEnc, InitEnc, json.JSONEncoder, esjson.JSONEncoder):
+        exp = outcome(json.dumps, data if cls not in (json.JSONEncoder, esjson.JSONEncoder, InitEnc) else [1, {"b": 1, "a": 2}], cls=cls)
+        act = outcome(esjson.dumps, data if cls not in (json.JSONEncoder, esjson.JSONEncoder, InitEnc) else [1, {"b": 1, "a": 2}], cls=cls)
+        assert exp == act, cls
+    assert esjson.JSONEncoder(indent=2).encode({"a": [1]}) == json.JSONEncoder(indent=2).encode({"a": [1]})
+    assert list(esjson.JSONEncoder().iterencode([1, 2])) == list(json.JSONEncoder().iterencode([1, 2]))
+
+
+def test_mutation_during_dumps_is_safe():
+    victim = [1, 2, 3, 4, 5]
+
+    def evil(o):
+        victim.clear()
+        return None
+
+    victim.insert(1, object())
+    r_es = outcome(esjson.dumps, victim, default=evil)
+    victim2 = [1, object(), 2, 3, 4, 5]
+
+    def evil2(o):
+        victim2.clear()
+        return None
+
+    r_std = outcome(json.dumps, victim2, default=evil2)
+    assert r_es == r_std
+
+    def run(dumps):
+        d = {"a": object(), "b": 2, "c": 3}
+
+        def evil3(o):
+            d.clear()
+            d.update({str(i): i for i in range(100)})
+            return 1
+
+        return outcome(dumps, d, default=evil3)
+
+    # Mutating a dict while it is serialized must never crash; the result is
+    # the same as the stdlib's (both iterate with PyDict_Next).
+    assert run(esjson.dumps) == run(json.dumps)
+
+
+def test_dump_file():
+    f = io.StringIO()
+    esjson.dump({"a": [1, 2]}, f, indent=1)
+    assert f.getvalue() == json.dumps({"a": [1, 2]}, indent=1)
+
+    class IterEnc(json.JSONEncoder):
+        def iterencode(self, o, _one_shot=False):
+            yield "a"
+            yield "b"
+
+    f = io.StringIO()
+    esjson.dump([1], f, cls=IterEnc)
+    assert f.getvalue() == "ab"
+
+
+def test_dumpb():
+    obj = {"a": ["é", 1.5, None]}
+    assert esjson.dumpb(obj) == json.dumps(obj).encode()
+    assert esjson.dumpb(obj, ensure_ascii=False) == json.dumps(obj, ensure_ascii=False).encode()
+    assert esjson.dumpb("\ud800", ensure_ascii=False) == "\"\ud800\"".encode("utf-8", "surrogatepass")
+
+
+def test_float_repr_exhaustive_random():
+    rng = random.Random(1234)
+    vals = []
+    for _ in range(20000):
+        bits = rng.getrandbits(64)
+        vals.append(__import__("struct").unpack("<d", bits.to_bytes(8, "little"))[0])
+    for e in range(-330, 310):
+        vals.append(10.0**e if -324 < e < 309 else 0.0)
+        vals.append(1.2345678901234567 * 10.0**e if -320 < e < 308 else 0.0)
+    vals = [v for v in vals if math.isfinite(v)]
+    assert esjson.dumps(vals) == json.dumps(vals)
+
+
+json_values = st.recursive(
+    st.none() | st.booleans() | st.integers() | st.floats(allow_nan=True, allow_infinity=True) | st.text(),
+    lambda children: st.lists(children) | st.dictionaries(st.text() | st.integers() | st.floats(), children)
+    | st.tuples(children, children),
+    max_leaves=40,
+)
+
+
+@settings(max_examples=500, deadline=None)
+@given(json_values, st.sampled_from(OPTIONS))
+def test_property(v, opts):
+    assert outcome(esjson.dumps, v, **opts) == outcome(json.dumps, v, **opts)
+
+
+@pytest.mark.skipif(not hasattr(__import__("builtins"), "frozendict"), reason="CPython >= 3.15")
+def test_frozendict(check_dumps):
+    fd = __import__("builtins").frozendict
+
+    class FD(fd):
+        pass
+
+    for obj in [fd(), fd(a=1, b=[fd(c=None)]), FD(), FD(b=1, a=2), {"x": fd(y=fd())}, [fd(z=1)] * 3]:
+        for opts in OPTIONS:
+            check_dumps(obj, **opts)
+    check_dumps({fd(a=1): 1})

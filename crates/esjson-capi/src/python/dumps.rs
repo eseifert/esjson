@@ -1,0 +1,824 @@
+//! `json.dumps` for CPython: an encoder over Python objects that reproduces
+//! the output, the error messages and (on 3.14+) the exception notes of
+//! CPython's C encoder.
+//!
+//! The encoder is recursive, guarded exactly like CPython's own encoder:
+//! every container level and every `default()` result goes through
+//! `Py_EnterRecursiveCall` (which on 3.14+ checks the real remaining C
+//! stack) *and* through esjson's own depth limit (`MAX_DEPTH`). Recursion is
+//! used for speed (return addresses predict perfectly; an explicit frame
+//! stack costs an indirect branch per step).
+//!
+//! Reference discipline: a child is encoded from a *borrowed* reference only
+//! if it is an exact `str`/`int`/`float`/`bool`/`None` whose encoding cannot
+//! run Python code (so nothing can mutate the container meanwhile). Every
+//! other child is turned into an owned reference first, like CPython does
+//! since gh-142831.
+
+use core::cell::RefCell;
+use core::ffi::c_int;
+use core::sync::atomic::Ordering;
+use std::collections::HashSet;
+
+use esjson_core::format::Layout;
+use esjson_core::{escape, number};
+
+use super::api::{
+    FLAG_ADD_NOTES, FLAG_DICT_ITEMS_SNAPSHOT, FLAG_EMPTY_DICT_SHORTCUT, FLAG_FREE_THREADED, MAX_DEPTH, Obj, Ssize,
+};
+use super::{
+    Api, PyErrSet, PyRef, PyResult, RaiseCode, arg_i64, call, fast_args, guard, int, raise, str_data, type_of,
+};
+
+/// Dumps flags (must match `esjson/__init__.py`).
+const D_ASCII: u32 = 1;
+const D_ALLOW_NAN: u32 = 2;
+const D_SORT_KEYS: u32 = 4;
+const D_SKIPKEYS: u32 = 8;
+const D_CHECK_CIRCULAR: u32 = 16;
+const D_BYTES: u32 = 32;
+
+const TPFLAGS_LONG_SUBCLASS: u64 = 1 << 24;
+const TPFLAGS_LIST_SUBCLASS: u64 = 1 << 25;
+const TPFLAGS_TUPLE_SUBCLASS: u64 = 1 << 26;
+const TPFLAGS_UNICODE_SUBCLASS: u64 = 1 << 28;
+const TPFLAGS_DICT_SUBCLASS: u64 = 1 << 29;
+
+/// Number of ancestors checked by linear scan before the hash set is used.
+const MARKER_SCAN: usize = 32;
+
+/// Largest output buffer kept around between calls.
+const KEEP_BUFFER: usize = 1 << 20;
+
+thread_local! {
+    static BUFFER: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Note kinds understood by the Python helper `_note`.
+enum Note<'k> {
+    ListItem(Ssize),
+    DictItem(&'k PyRef),
+    Object,
+}
+
+struct Encoder<'a> {
+    a: &'a Api,
+    out: Vec<u8>,
+    flags: u32,
+    indent: Option<&'a [u8]>,
+    item_sep: &'a [u8],
+    key_sep: &'a [u8],
+    default: Obj,
+    /// Ids of the containers / default() inputs being encoded (ancestors of
+    /// the current value), in nesting order. Checked linearly for the first
+    /// MARKER_SCAN entries; deeper entries are also kept in `deep_markers`
+    /// so the check stays O(1) for adversarially deep structures.
+    markers: Vec<usize>,
+    deep_markers: HashSet<usize>,
+    surrogates: bool,
+    max_depth: usize,
+    /// Current recursion depth (containers and default() results).
+    depth: usize,
+    /// Indentation level: number of open containers.
+    level: usize,
+}
+
+impl<'a> Encoder<'a> {
+    #[inline(always)]
+    fn flag(&self, f: u32) -> bool {
+        self.flags & f != 0
+    }
+
+    #[inline(always)]
+    fn layout(&self) -> Layout<'a> {
+        Layout { indent: self.indent, item_sep: self.item_sep, key_sep: self.key_sep }
+    }
+
+    #[inline(always)]
+    fn newline(&mut self, level: usize) {
+        if self.indent.is_some() {
+            let l = self.layout();
+            l.newline(&mut self.out, level);
+        }
+    }
+
+    #[inline(always)]
+    fn separator(&mut self) {
+        self.out.extend_from_slice(self.item_sep);
+        if self.indent.is_some() {
+            let l = self.layout();
+            l.newline(&mut self.out, self.level);
+        }
+    }
+
+    // ---------------------------------------------------------------- scalars
+
+    /// Writes a `str` (or subclass) as a JSON string.
+    #[inline]
+    fn write_str(&mut self, o: Obj) -> PyResult<()> {
+        // SAFETY: `o` is a str instance kept alive by the caller.
+        let d = unsafe { str_data(self.a, o) }?;
+        let ascii = self.flag(D_ASCII);
+        if d.surrogates && !ascii {
+            self.surrogates = true;
+        }
+        escape::write_str(&mut self.out, d.bytes(), ascii);
+        Ok(())
+    }
+
+    /// Writes an `int` (or subclass) like `int.__repr__`.
+    fn write_int(&mut self, o: Obj) -> PyResult<()> {
+        let a = self.a;
+        let mut overflow: c_int = 0;
+        // SAFETY: int instance; GIL held.
+        let v = unsafe { (a.long_as_long_long_and_overflow)(o, &mut overflow) };
+        if overflow == 0 {
+            // SAFETY: GIL held.
+            if v == -1 && !unsafe { (a.err_occurred)() }.is_null() {
+                return Err(PyErrSet);
+            }
+            number::write_i64(&mut self.out, v);
+            return Ok(());
+        }
+        // Big int: int.__repr__ of the exact int value. PyNumber_Index
+        // returns an exact int for int subclasses (3.10+), so an overridden
+        // __repr__/__str__ is never called, like the stdlib.
+        // SAFETY: GIL held.
+        let exact = PyRef::owned(unsafe { (a.number_index)(o) })?;
+        // SAFETY: GIL held. Honors sys.get_int_max_str_digits().
+        let s = PyRef::owned(unsafe { (a.object_str)(exact.as_ptr()) })?;
+        // SAFETY: `s` is an exact str (ASCII digits).
+        let d = unsafe { str_data(a, s.as_ptr()) }?;
+        self.out.extend_from_slice(d.bytes());
+        Ok(())
+    }
+
+    /// Writes a `float` (or subclass) like the stdlib encoder.
+    fn write_float(&mut self, o: Obj) -> PyResult<()> {
+        let a = self.a;
+        // SAFETY: float instance; GIL held.
+        let v = unsafe { (a.float_as_double)(o) };
+        // SAFETY: GIL held.
+        if v == -1.0 && !unsafe { (a.err_occurred)() }.is_null() {
+            return Err(PyErrSet);
+        }
+        if !v.is_finite() && !self.flag(D_ALLOW_NAN) {
+            return Err(raise(a, RaiseCode::NonFinite, Some(o)));
+        }
+        number::write_f64_repr(&mut self.out, v);
+        Ok(())
+    }
+
+    /// Writes `p` directly if it is an exact scalar whose encoding cannot
+    /// run Python code (so `p` may be a borrowed reference). Returns false
+    /// if the general path is needed.
+    #[inline(always)]
+    fn try_inline(&mut self, p: Obj) -> PyResult<bool> {
+        let a = self.a;
+        if p == a.none {
+            self.out.extend_from_slice(b"null");
+            return Ok(true);
+        }
+        if p == a.true_ {
+            self.out.extend_from_slice(b"true");
+            return Ok(true);
+        }
+        if p == a.false_ {
+            self.out.extend_from_slice(b"false");
+            return Ok(true);
+        }
+        // SAFETY: live object.
+        let t = unsafe { type_of(a, p) };
+        if t == a.str_type {
+            self.write_str(p)?;
+            return Ok(true);
+        }
+        if t == a.int_type {
+            let mut overflow: c_int = 0;
+            // SAFETY: exact int; GIL held.
+            let v = unsafe { (a.long_as_long_long_and_overflow)(p, &mut overflow) };
+            if overflow != 0 {
+                return Ok(false);
+            }
+            // SAFETY: GIL held.
+            if v == -1 && !unsafe { (a.err_occurred)() }.is_null() {
+                return Err(PyErrSet);
+            }
+            number::write_i64(&mut self.out, v);
+            return Ok(true);
+        }
+        if t == a.float_type {
+            // SAFETY: exact float; cannot fail.
+            let v = unsafe { (a.float_as_double)(p) };
+            if !v.is_finite() && !self.flag(D_ALLOW_NAN) {
+                return Ok(false); // error path: the message is formatted in Python
+            }
+            number::write_f64_repr(&mut self.out, v);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    // ------------------------------------------------------------ bookkeeping
+
+    fn enter_marker(&mut self, o: Obj) -> PyResult<bool> {
+        if !self.flag(D_CHECK_CIRCULAR) {
+            return Ok(false);
+        }
+        let id = o as usize;
+        let head = &self.markers[..self.markers.len().min(MARKER_SCAN)];
+        if head.contains(&id) || (self.markers.len() > MARKER_SCAN && self.deep_markers.contains(&id)) {
+            return Err(raise(self.a, RaiseCode::Circular, None));
+        }
+        if self.markers.len() >= MARKER_SCAN {
+            self.deep_markers.insert(id);
+        }
+        self.markers.push(id);
+        Ok(true)
+    }
+
+    fn leave_marker(&mut self, marker: bool) {
+        if marker {
+            // Markers are strictly nested: the last one is ours.
+            if let Some(id) = self.markers.pop() {
+                if self.markers.len() >= MARKER_SCAN {
+                    self.deep_markers.remove(&id);
+                }
+            }
+        }
+    }
+
+    /// Enters one recursion level (esjson's limit + CPython's C stack guard).
+    fn enter(&mut self) -> PyResult<()> {
+        if self.depth >= self.max_depth {
+            return Err(raise(self.a, RaiseCode::EncodeDepth, None));
+        }
+        // SAFETY: GIL held; paired with `leave`.
+        if unsafe { (self.a.enter_recursive_call)(c" while encoding a JSON object".as_ptr()) } != 0 {
+            return Err(PyErrSet);
+        }
+        self.depth += 1;
+        Ok(())
+    }
+
+    fn leave(&mut self) {
+        self.depth -= 1;
+        // SAFETY: paired with a successful `enter`.
+        unsafe { (self.a.leave_recursive_call)() };
+    }
+
+    /// Adds a CPython 3.14 style note ("when serializing list item 0") to
+    /// the pending exception.
+    #[cold]
+    fn note(&self, container: Obj, what: Note<'_>) {
+        let a = self.a;
+        if a.flags & FLAG_ADD_NOTES == 0 {
+            return;
+        }
+        let (Some(get), Some(set)) = (a.err_get_raised, a.err_set_raised) else {
+            return;
+        };
+        let args = (|| -> PyResult<(i64, PyRef)> {
+            Ok(match what {
+                Note::ListItem(i) => (0, int(a, i as i64)?),
+                Note::DictItem(k) => (1, k.clone_ref(a)),
+                // SAFETY: None is valid.
+                Note::Object => (2, unsafe { PyRef::borrowed(a, a.none) }),
+            })
+        })();
+        let Ok((kind, key)) = args else { return };
+        // SAFETY: GIL held; an exception is set.
+        let exc = unsafe { get() };
+        if exc.is_null() {
+            return;
+        }
+        let r = (|| {
+            // SAFETY: valid objects.
+            let (exc_ref, cont) = unsafe { (PyRef::borrowed(a, exc), PyRef::borrowed(a, container)) };
+            call(a, a.note_fn, vec![exc_ref, int(a, kind)?, cont, key])
+        })();
+        if r.is_err() {
+            // SAFETY: GIL held; drop the helper's own error.
+            unsafe { (a.err_clear)() };
+        }
+        // SAFETY: steals our reference to `exc`.
+        unsafe { set(exc) };
+    }
+
+    // ----------------------------------------------------------------- values
+
+    /// Encodes `o`, which the caller keeps alive (an owned reference, or a
+    /// borrowed one that no Python code can release meanwhile).
+    fn value(&mut self, o: Obj) -> PyResult<()> {
+        if self.try_inline(o)? {
+            return Ok(());
+        }
+        let a = self.a;
+        // SAFETY: live object.
+        let t = unsafe { type_of(a, o) };
+        if t == a.int_type {
+            return self.write_int(o);
+        }
+        if t == a.float_type {
+            return self.write_float(o);
+        }
+        if t == a.list_type {
+            return self.seq(o, true, true);
+        }
+        if t == a.dict_type {
+            return self.dict(o, true);
+        }
+        if t == a.tuple_type {
+            return self.seq(o, true, false);
+        }
+        // Subclasses, in the order CPython's encoder checks them.
+        // SAFETY: `t` is a type object.
+        let tf = unsafe { (a.type_get_flags)(t) } as u64;
+        if tf & TPFLAGS_UNICODE_SUBCLASS != 0 {
+            return self.write_str(o);
+        }
+        if tf & TPFLAGS_LONG_SUBCLASS != 0 {
+            return self.write_int(o);
+        }
+        // SAFETY: both are type objects.
+        if unsafe { (a.type_is_subtype)(t, a.float_type) } != 0 {
+            return self.write_float(o);
+        }
+        if tf & TPFLAGS_LIST_SUBCLASS != 0 {
+            return self.seq(o, false, true);
+        }
+        if tf & TPFLAGS_TUPLE_SUBCLASS != 0 {
+            return self.seq(o, false, false);
+        }
+        if tf & TPFLAGS_DICT_SUBCLASS != 0 {
+            return self.dict(o, false);
+        }
+        // CPython >= 3.15: frozendict is encoded like dict (PyAnyDict_Check).
+        let fd = a.frozendict_type;
+        if !fd.is_null() {
+            if t == fd {
+                return self.dict(o, true);
+            }
+            // SAFETY: both are type objects.
+            if unsafe { (a.type_is_subtype)(t, fd) } != 0 {
+                return self.dict(o, false);
+            }
+        }
+        self.with_default(o)
+    }
+
+    /// Unsupported object: encode `default(o)` instead.
+    fn with_default(&mut self, o: Obj) -> PyResult<()> {
+        let a = self.a;
+        let marker = self.enter_marker(o)?;
+        // SAFETY: `o` is alive (caller); owned for the call.
+        let new = call(a, self.default, vec![unsafe { PyRef::borrowed(a, o) }])?;
+        self.enter()?;
+        let r = self.value(new.as_ptr());
+        self.leave();
+        if r.is_err() {
+            self.note(o, Note::Object);
+            return r;
+        }
+        self.leave_marker(marker);
+        Ok(())
+    }
+
+    /// Encodes a list/tuple (or subclass, materialized via `__iter__` like
+    /// `PySequence_Fast`).
+    fn seq(&mut self, o: Obj, exact: bool, is_list: bool) -> PyResult<()> {
+        let a = self.a;
+        let (seq, is_list) = if !exact {
+            // SAFETY: GIL held.
+            (PyRef::owned(unsafe { (a.sequence_list)(o) })?, true)
+        } else {
+            // SAFETY: `o` is alive; we keep our own reference while
+            // default() callbacks may run.
+            (unsafe { PyRef::borrowed(a, o) }, is_list)
+        };
+        let p = seq.as_ptr();
+        let size = |p| {
+            // SAFETY: list/tuple; GIL held.
+            unsafe { if is_list { (a.list_size)(p) } else { (a.tuple_size)(p) } }
+        };
+        let n = size(p);
+        if n < 0 {
+            return Err(PyErrSet);
+        }
+        if n == 0 {
+            self.out.extend_from_slice(b"[]");
+            return Ok(());
+        }
+        self.enter()?;
+        let marker = match self.enter_marker(o) {
+            Ok(m) => m,
+            Err(e) => {
+                self.leave();
+                return Err(e);
+            }
+        };
+        self.out.push(b'[');
+        self.level += 1;
+        self.newline(self.level);
+        let mut i: Ssize = 0;
+        let mut result = Ok(());
+        // Re-read the size each step: default() may shrink the list.
+        let free_threaded = is_list && a.flags & FLAG_FREE_THREADED != 0;
+        while i < size(p) {
+            if free_threaded {
+                // No GIL: other threads may mutate the list at any time.
+                // PyList_GetItemRef returns a strong reference atomically
+                // (NULL + IndexError if the list shrank meanwhile).
+                let Some(get_ref) = a.list_get_item_ref else { unreachable!() };
+                // SAFETY: list instance; checked API.
+                let item = unsafe { get_ref(p, i) };
+                let item = match PyRef::owned(item) {
+                    Ok(item) => item,
+                    Err(_) => {
+                        // Shrunk concurrently: stop like a shorter list.
+                        // SAFETY: drop the IndexError.
+                        unsafe { (a.err_clear)() };
+                        break;
+                    }
+                };
+                if i > 0 {
+                    self.separator();
+                }
+                if let Err(e) = self.value(item.as_ptr()) {
+                    self.note(o, Note::ListItem(i));
+                    result = Err(e);
+                    break;
+                }
+                i += 1;
+                continue;
+            }
+            // SAFETY: index in range.
+            let r = unsafe { if is_list { (a.list_get_item)(p, i) } else { (a.tuple_get_item)(p, i) } };
+            if r.is_null() {
+                result = Err(PyErrSet);
+                break;
+            }
+            if i > 0 {
+                self.separator();
+            }
+            let step = match self.try_inline(r) {
+                Ok(true) => Ok(()),
+                Ok(false) => {
+                    // SAFETY: owned before any Python code can run.
+                    let item = unsafe { PyRef::borrowed(a, r) };
+                    self.value(item.as_ptr())
+                }
+                Err(e) => Err(e),
+            };
+            if let Err(e) = step {
+                self.note(o, Note::ListItem(i));
+                result = Err(e);
+                break;
+            }
+            i += 1;
+        }
+        self.level -= 1;
+        self.leave();
+        result?;
+        self.leave_marker(marker);
+        self.newline(self.level);
+        self.out.push(b']');
+        Ok(())
+    }
+
+    /// Converts a dict key to its JSON string form and writes it with the
+    /// preceding separator. Returns false if the key is skipped. Runs no
+    /// user code except on the error path (which aborts the encoding).
+    fn key(&mut self, k: Obj, first: bool) -> PyResult<bool> {
+        let a = self.a;
+        // SAFETY: live object.
+        let t = unsafe { type_of(a, k) };
+        if t == a.str_type {
+            if !first {
+                self.separator();
+            } else {
+                self.newline(self.level);
+            }
+            self.write_str(k)?;
+            self.out.extend_from_slice(self.key_sep);
+            return Ok(true);
+        }
+        // SAFETY: type object.
+        let tf = unsafe { (a.type_get_flags)(t) } as u64;
+        let mut text = Vec::new();
+        let is_str = tf & TPFLAGS_UNICODE_SUBCLASS != 0;
+        if is_str {
+            // written below
+        } else if t == a.float_type
+            // SAFETY: both are type objects.
+            || unsafe { (a.type_is_subtype)(t, a.float_type) } != 0
+        {
+            // SAFETY: float instance.
+            let v = unsafe { (a.float_as_double)(k) };
+            // SAFETY: GIL held.
+            if v == -1.0 && !unsafe { (a.err_occurred)() }.is_null() {
+                return Err(PyErrSet);
+            }
+            if !v.is_finite() && !self.flag(D_ALLOW_NAN) {
+                return Err(raise(a, RaiseCode::NonFinite, Some(k)));
+            }
+            number::write_f64_repr(&mut text, v);
+        } else if k == a.true_ {
+            text.extend_from_slice(b"true");
+        } else if k == a.false_ {
+            text.extend_from_slice(b"false");
+        } else if k == a.none {
+            text.extend_from_slice(b"null");
+        } else if t == a.int_type || tf & TPFLAGS_LONG_SUBCLASS != 0 {
+            let saved = core::mem::take(&mut self.out);
+            let r = self.write_int(k);
+            text = core::mem::replace(&mut self.out, saved);
+            r?;
+        } else if self.flag(D_SKIPKEYS) {
+            return Ok(false);
+        } else {
+            return Err(raise(a, RaiseCode::BadKey, Some(k)));
+        }
+        if !first {
+            self.separator();
+        } else {
+            self.newline(self.level);
+        }
+        if is_str {
+            self.write_str(k)?;
+        } else {
+            self.out.push(b'"');
+            self.out.extend_from_slice(&text);
+            self.out.push(b'"');
+        }
+        self.out.extend_from_slice(self.key_sep);
+        Ok(true)
+    }
+
+    /// Encodes the value of a dict member (borrowed `k`/`v` kept alive by
+    /// the dict or items list until user code can run).
+    #[inline]
+    fn member(&mut self, container: Obj, k: Obj, v: Obj) -> PyResult<()> {
+        let a = self.a;
+        match self.try_inline(v) {
+            Ok(true) => Ok(()),
+            Ok(false) => {
+                // SAFETY: owned before any Python code can run.
+                let (ko, vo) = unsafe { (PyRef::borrowed(a, k), PyRef::borrowed(a, v)) };
+                let r = self.value(vo.as_ptr());
+                if r.is_err() {
+                    self.note(container, Note::DictItem(&ko));
+                }
+                r
+            }
+            Err(e) => {
+                // SAFETY: no Python code ran since the key was read.
+                let ko = unsafe { PyRef::borrowed(a, k) };
+                self.note(container, Note::DictItem(&ko));
+                Err(e)
+            }
+        }
+    }
+
+    fn dict(&mut self, o: Obj, exact: bool) -> PyResult<()> {
+        let a = self.a;
+        // SAFETY: dict instance; GIL held.
+        if (exact || a.flags & FLAG_EMPTY_DICT_SHORTCUT != 0) && unsafe { (a.dict_size)(o) } == 0 {
+            self.out.extend_from_slice(b"{}");
+            return Ok(());
+        }
+        self.enter()?;
+        let r = self.dict_body(o, exact);
+        self.leave();
+        r
+    }
+
+    fn dict_body(&mut self, o: Obj, exact: bool) -> PyResult<()> {
+        let a = self.a;
+        let marker = self.enter_marker(o)?;
+        // SAFETY: `o` is alive; our own reference while user code may run.
+        let keep = unsafe { PyRef::borrowed(a, o) };
+        let mut first = true;
+        if self.flag(D_SORT_KEYS) || !exact || a.flags & FLAG_DICT_ITEMS_SNAPSHOT != 0 {
+            // SAFETY: GIL held.
+            let items = PyRef::owned(unsafe { (a.mapping_items)(o) })?;
+            // SAFETY: `items` is a list (PyMapping_Items guarantees it).
+            if self.flag(D_SORT_KEYS) && unsafe { (a.list_sort)(items.as_ptr()) } != 0 {
+                return Err(PyErrSet);
+            }
+            self.out.push(b'{');
+            self.level += 1;
+            let ip = items.as_ptr();
+            let mut i = 0;
+            let result = loop {
+                // SAFETY: list; GIL held.
+                if i >= unsafe { (a.list_size)(ip) } {
+                    break Ok(());
+                }
+                // SAFETY: index in range.
+                let it = unsafe { (a.list_get_item)(ip, i) };
+                i += 1;
+                if it.is_null() {
+                    break Err(PyErrSet);
+                }
+                // The items list may be user-visible (a subclass' items() can
+                // return a list it keeps): own the pair while using it.
+                // SAFETY: valid object.
+                let pair = unsafe { PyRef::borrowed(a, it) };
+                // SAFETY: live object; type checked before tuple access.
+                let is_pair = unsafe {
+                    let t = type_of(a, it);
+                    (t == a.tuple_type || (a.type_get_flags)(t) as u64 & TPFLAGS_TUPLE_SUBCLASS != 0)
+                        && (a.tuple_size)(it) == 2
+                };
+                if !is_pair {
+                    break Err(raise(a, RaiseCode::BadItems, None));
+                }
+                // SAFETY: 2-tuple kept alive by `pair`.
+                let (k, v) = unsafe { ((a.tuple_get_item)(it, 0), (a.tuple_get_item)(it, 1)) };
+                match self.key(k, first) {
+                    Ok(false) => continue,
+                    Ok(true) => first = false,
+                    Err(e) => break Err(e),
+                }
+                if let Err(e) = self.member(o, k, v) {
+                    break Err(e);
+                }
+                drop(pair);
+            };
+            self.level -= 1;
+            result?;
+        } else {
+            let d = keep.clone_ref(a);
+            self.out.push(b'{');
+            self.level += 1;
+            let mut pos: Ssize = 0;
+            // Free-threaded builds: hold the dict's critical section while
+            // iterating (CPython's per-object lock; re-entrant for this
+            // thread and suspended while it blocks, so callbacks cannot
+            // deadlock). Other threads cannot mutate the dict meanwhile.
+            let _cs = CriticalSection::enter(a, d.as_ptr());
+            let result = loop {
+                let mut k: Obj = core::ptr::null_mut();
+                let mut v: Obj = core::ptr::null_mut();
+                // SAFETY: exact dict (or private copy); GIL held.
+                if unsafe { (a.dict_next)(d.as_ptr(), &mut pos, &mut k, &mut v) } == 0 {
+                    break Ok(());
+                }
+                match self.key(k, first) {
+                    Ok(false) => continue,
+                    Ok(true) => first = false,
+                    Err(e) => break Err(e),
+                }
+                if let Err(e) = self.member(o, k, v) {
+                    break Err(e);
+                }
+            };
+            self.level -= 1;
+            result?;
+        }
+        self.leave_marker(marker);
+        if !first {
+            self.newline(self.level);
+        }
+        self.out.push(b'}');
+        drop(keep);
+        Ok(())
+    }
+}
+
+/// RAII guard for `PyCriticalSection_Begin/End` (no-op with the GIL).
+struct CriticalSection<'a> {
+    a: &'a Api,
+    // PyCriticalSection is two pointers in CPython 3.13-3.15; keep ample
+    // room. Boxed so its address is stable while CPython links it into the
+    // thread state.
+    storage: Option<Box<[usize; 8]>>,
+}
+
+impl<'a> CriticalSection<'a> {
+    fn enter(a: &'a Api, o: Obj) -> Self {
+        if a.flags & FLAG_FREE_THREADED == 0 {
+            return CriticalSection { a, storage: None };
+        }
+        let (Some(begin), Some(_)) = (a.cs_begin, a.cs_end) else {
+            return CriticalSection { a, storage: None };
+        };
+        let mut storage = Box::new([0usize; 8]);
+        // SAFETY: valid object; storage outlives the section (ended in Drop).
+        unsafe { begin(storage.as_mut_ptr().cast(), o) };
+        CriticalSection { a, storage: Some(storage) }
+    }
+}
+
+impl Drop for CriticalSection<'_> {
+    fn drop(&mut self) {
+        if let (Some(storage), Some(end)) = (self.storage.as_mut(), self.a.cs_end) {
+            // SAFETY: paired with the begin above, same storage.
+            unsafe { end(storage.as_mut_ptr().cast()) };
+        }
+    }
+}
+
+impl PyRef {
+    /// A new strong reference to the same object.
+    #[inline(always)]
+    pub fn clone_ref(&self, a: &Api) -> PyRef {
+        // SAFETY: self is a valid owned reference.
+        unsafe { PyRef::borrowed(a, self.as_ptr()) }
+    }
+}
+
+fn dumps_impl<'a>(
+    a: &'a Api,
+    obj: Obj,
+    flags: u32,
+    indent: Option<&'a [u8]>,
+    item_sep: &'a [u8],
+    key_sep: &'a [u8],
+    default: Obj,
+) -> PyResult<PyRef> {
+    let default = if default.is_null() || default == a.none { a.default_fn } else { default };
+    let out = BUFFER.with(|b| b.take());
+    let mut enc = Encoder {
+        a,
+        out,
+        flags,
+        indent,
+        item_sep,
+        key_sep,
+        default,
+        markers: Vec::new(),
+        deep_markers: HashSet::new(),
+        surrogates: false,
+        max_depth: MAX_DEPTH.load(Ordering::Relaxed),
+        depth: 0,
+        level: 0,
+    };
+    enc.out.clear();
+    let result = match enc.value(obj) {
+        Ok(()) => {
+            let o = &enc.out;
+            // SAFETY: pointer/len of a live Vec; GIL held.
+            unsafe {
+                if flags & D_BYTES != 0 {
+                    PyRef::owned((a.bytes_from_string_and_size)(o.as_ptr().cast(), o.len() as Ssize))
+                } else {
+                    super::str_from(a, o, enc.surrogates)
+                }
+            }
+        }
+        Err(e) => Err(e),
+    };
+    let mut out = core::mem::take(&mut enc.out);
+    if out.capacity() <= KEEP_BUFFER {
+        out.clear();
+        BUFFER.with(|b| *b.borrow_mut() = out);
+    }
+    result
+}
+
+/// `dumps_default(obj)` (METH_O): `json.dumps(obj)` with stdlib defaults.
+pub(super) unsafe extern "C" fn dumps_default(_slf: Obj, obj: Obj) -> Obj {
+    guard(|a| {
+        let flags = D_ASCII | D_ALLOW_NAN | D_CHECK_CIRCULAR;
+        dumps_impl(a, obj, flags, None, b", ", b": ", core::ptr::null_mut())
+    })
+}
+
+/// `dumps(obj, config)` (METH_FASTCALL) where `config` is the tuple
+/// `(flags, indent, item_separator, key_separator, default)`: `indent` is
+/// None or a str, the separators are str, `default` is None or a callable.
+pub(super) unsafe extern "C" fn dumps(_slf: Obj, args: *const Obj, nargs: Ssize) -> Obj {
+    guard(|a| {
+        // SAFETY: vectorcall arguments.
+        let &[obj, cfg] = (unsafe { fast_args(args, nargs) }) else {
+            return Err(raise(a, RaiseCode::BadCall, None));
+        };
+        // SAFETY: live object; exact tuple checked before item access. The
+        // tuple (owned by the caller for the whole call) keeps its items alive.
+        let items: [Obj; 5] = unsafe {
+            if type_of(a, cfg) != a.tuple_type || (a.tuple_size)(cfg) != 5 {
+                return Err(raise(a, RaiseCode::BadCall, None));
+            }
+            core::array::from_fn(|i| (a.tuple_get_item)(cfg, i as Ssize))
+        };
+        let [flags, indent, item_sep, key_sep, default] = items;
+        let flags = arg_i64(a, flags)? as u32;
+        let is_str = |o: Obj| {
+            // SAFETY: live object.
+            let t = unsafe { type_of(a, o) };
+            // SAFETY: type object.
+            t == a.str_type || unsafe { (a.type_get_flags)(t) } as u64 & TPFLAGS_UNICODE_SUBCLASS != 0
+        };
+        if !is_str(item_sep) || !is_str(key_sep) || !(indent == a.none || is_str(indent)) {
+            return Err(raise(a, RaiseCode::BadCall, None));
+        }
+        // SAFETY: str instances kept alive by `cfg` for the whole call.
+        let (ind, isep, ksep) = unsafe {
+            let ind = if indent == a.none { None } else { Some(str_data(a, indent)?) };
+            (ind, str_data(a, item_sep)?, str_data(a, key_sep)?)
+        };
+        dumps_impl(a, obj, flags, ind.as_ref().map(|d| d.bytes()), isep.bytes(), ksep.bytes(), default)
+    })
+}

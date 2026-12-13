@@ -1,0 +1,61 @@
+[build-system]
+requires = ["setuptools>=77", "wheel>=0.44"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "esjson"
+version = "0.1.0"
+description = "Fast, memory-safe drop-in replacement for Python's json module (Rust core, C ABI, ctypes binding)"
+readme = "README.md"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
+requires-python = ">=3.10"
+authors = [{ name = "Erich Seifert", email = "dev@erichseifert.de" }]
+keywords = ["json", "parser", "serializer", "fast", "rust", "drop-in"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Programming Language :: Python :: Free Threading :: 3 - Stable",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Programming Language :: Rust",
+    "Topic :: Software Development :: Libraries",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://github.com/OWNER/esjson"
+Documentation = "https://github.com/OWNER/esjson#readme"
+Issues = "https://github.com/OWNER/esjson/issues"
+Security = "https://github.com/OWNER/esjson/security/policy"
+Changelog = "https://github.com/OWNER/esjson/blob/main/CHANGELOG.md"
+
+[tool.setuptools]
+package-dir = { "" = "python" }
+packages = ["esjson"]
+include-package-data = false
+
+[tool.setuptools.package-data]
+esjson = ["py.typed", "__init__.pyi"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/python"]
+addopts = "-p no:cacheprovider"
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "BLE"]
+ignore = ["S101"]  # assert is fine in tests

@@ -11,11 +11,16 @@
 //!
 //! Every function tolerates NULL pointers, never unwinds across the
 //! boundary (panics become `ESJSON_E_INTERNAL`), and documents ownership.
+//! The `esjson_py_*` symbols are the private bridge used by the Python
+//! binding and are not part of the public C API.
 //!
 //! See `include/esjson.h` for the C declarations.
 
 #![warn(missing_docs)]
 #![allow(clippy::missing_safety_doc)]
+
+#[allow(missing_docs, missing_debug_implementations)]
+mod python;
 
 use core::ffi::{c_char, c_int};
 use core::ptr;

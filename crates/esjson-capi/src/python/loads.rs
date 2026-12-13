@@ -1,0 +1,510 @@
+//! `json.loads` for CPython: the core parser driving a sink that builds
+//! Python objects directly.
+
+use core::ffi::c_char;
+use core::sync::atomic::Ordering;
+
+use esjson_core::error::count_chars;
+use esjson_core::parse::{self, Constant, FloatLit, ParseOptions, Sink, validate_wtf8};
+use esjson_core::{Error, ErrorCode};
+
+use super::api::{FLAG_FREE_THREADED, MAX_DEPTH, Obj, Ssize};
+use super::{
+    Api, PyErrSet, PyRef, PyResult, RaiseCode, arg_i64, call, fast_args, guard, int, raise, signal, str_data, str_from,
+    tuple, type_of,
+};
+
+/// Signal codes beyond `ErrorCode`.
+const SIG_FALLBACK: u32 = 0;
+const SIG_BOM: u32 = 100;
+
+/// Loads flag: reject control characters in strings (stdlib `strict=True`).
+const LOAD_STRICT: u32 = 1;
+
+const KEY_CACHE_SLOTS: usize = 1024;
+const KEY_CACHE_MAX_LEN: usize = 64;
+
+/// Per-call cache of object keys (like the stdlib's `memo`, which also
+/// makes equal keys share one str object).
+///
+/// Direct mapped (no probing, no chains): a colliding key simply replaces
+/// the slot, so adversarial keys cannot cause more than O(1) work per
+/// lookup. A hit is only taken after comparing the **full key bytes**, never
+/// on a hash match alone. Nothing survives the call: no state is shared
+/// between documents, threads or interpreters.
+struct KeyCache {
+    slots: Vec<(u32, u32, Obj)>, // (arena offset, len, str object or NULL)
+    arena: Vec<u8>,
+    used: Vec<u16>,
+}
+
+/// Buffers of a finished call, recycled by the next one on this thread.
+type Spare = (Vec<(u32, u32, Obj)>, Vec<u8>, Vec<u16>, Vec<PyRef>);
+
+thread_local! {
+    /// Buffers recycled between calls (allocation only; no objects).
+    static SPARE: core::cell::Cell<Option<Spare>> =
+        const { core::cell::Cell::new(None) };
+}
+
+#[inline(always)]
+fn load8(s: &[u8]) -> u64 {
+    let mut w = [0u8; 8];
+    let n = s.len().min(8);
+    w[..n].copy_from_slice(&s[..n]);
+    u64::from_le_bytes(w)
+}
+
+impl KeyCache {
+    #[inline(always)]
+    fn slot(s: &[u8]) -> usize {
+        // Mixes the first and last 8 bytes and the length; only used to pick
+        // a slot (correctness never depends on it).
+        let a = load8(s);
+        let b = load8(&s[s.len().saturating_sub(8)..]);
+        let h = (a ^ b.rotate_left(29) ^ (s.len() as u64)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        (h >> 54) as usize & (KEY_CACHE_SLOTS - 1)
+    }
+
+    #[inline]
+    fn get_or_create(&mut self, a: &Api, s: &[u8]) -> PyResult<PyRef> {
+        if self.slots.len() != KEY_CACHE_SLOTS {
+            self.slots.clear();
+            self.slots.resize(KEY_CACHE_SLOTS, (0, 0, core::ptr::null_mut()));
+        }
+        let i = Self::slot(s);
+        let (off, len, obj) = self.slots[i];
+        if !obj.is_null()
+            && len as usize == s.len()
+            && self.arena.get(off as usize..off as usize + len as usize) == Some(s)
+        {
+            // SAFETY: the cache holds a strong reference to `obj`.
+            return Ok(unsafe { PyRef::borrowed(a, obj) });
+        }
+        let k = str_from(a, s, false)?;
+        if self.arena.len() + s.len() <= u32::MAX as usize {
+            let off = self.arena.len() as u32;
+            self.arena.extend_from_slice(s);
+            if obj.is_null() {
+                self.used.push(i as u16);
+            } else {
+                // SAFETY: release the evicted entry's reference.
+                unsafe { (a.decref)(obj) };
+            }
+            // SAFETY: `k` is valid; the cache keeps its own reference.
+            unsafe { (a.incref)(k.as_ptr()) };
+            self.slots[i] = (off, s.len() as u32, k.as_ptr());
+        }
+        Ok(k)
+    }
+
+    /// Releases all references (only the occupied slots are visited).
+    fn clear(&mut self, a: &Api) {
+        for &i in &self.used {
+            let slot = &mut self.slots[i as usize];
+            if !slot.2.is_null() {
+                // SAFETY: the cache owns one reference per occupied slot.
+                unsafe { (a.decref)(slot.2) };
+                slot.2 = core::ptr::null_mut();
+            }
+        }
+        self.used.clear();
+        self.arena.clear();
+    }
+}
+
+/// Optional hooks; `None` means "stdlib default behaviour".
+#[derive(Clone, Copy)]
+struct Hooks {
+    object_hook: Option<Obj>,
+    pairs_hook: Option<Obj>,
+    parse_float: Option<Obj>,
+    parse_int: Option<Obj>,
+    parse_constant: Option<Obj>,
+    array_hook: Option<Obj>,
+}
+
+impl Hooks {
+    fn is_none(&self) -> bool {
+        self.object_hook.is_none()
+            && self.pairs_hook.is_none()
+            && self.parse_float.is_none()
+            && self.parse_int.is_none()
+            && self.parse_constant.is_none()
+            && self.array_hook.is_none()
+    }
+
+    const NONE: Hooks = Hooks {
+        object_hook: None,
+        pairs_hook: None,
+        parse_float: None,
+        parse_int: None,
+        parse_constant: None,
+        array_hook: None,
+    };
+
+    /// Reads `(object_hook, object_pairs_hook, parse_float, parse_int,
+    /// parse_constant, array_hook)` (each callable or None) from a tuple, or
+    /// no hooks for `None`.
+    unsafe fn from_tuple(a: &Api, t: Obj) -> PyResult<Hooks> {
+        if t.is_null() || t == a.none {
+            return Ok(Hooks::NONE);
+        }
+        // SAFETY: caller passes a live object; exact-type check below.
+        if unsafe { type_of(a, t) } != a.tuple_type || unsafe { (a.tuple_size)(t) } != 6 {
+            return Err(signal(a, SIG_FALLBACK, 0, 0));
+        }
+        let get = |i| {
+            // SAFETY: tuple of size 6; borrowed item kept alive by the tuple
+            // (which the caller keeps alive).
+            let o = unsafe { (a.tuple_get_item)(t, i) };
+            if o.is_null() || o == a.none { None } else { Some(o) }
+        };
+        Ok(Hooks {
+            object_hook: get(0),
+            pairs_hook: get(1),
+            parse_float: get(2),
+            parse_int: get(3),
+            parse_constant: get(4),
+            array_hook: get(5),
+        })
+    }
+}
+
+struct PySink<'a> {
+    a: &'a Api,
+    hooks: Hooks,
+    keys: KeyCache,
+    cbuf: Vec<u8>,
+    /// Values of the arrays under construction (owned references).
+    values: Vec<PyRef>,
+}
+
+impl Drop for PySink<'_> {
+    fn drop(&mut self) {
+        self.keys.clear(self.a);
+        self.values.clear();
+        if self.keys.arena.capacity() <= 1 << 20 && self.values.capacity() <= 1 << 20 {
+            let spare = (
+                core::mem::take(&mut self.keys.slots),
+                core::mem::take(&mut self.keys.arena),
+                core::mem::take(&mut self.keys.used),
+                core::mem::take(&mut self.values),
+            );
+            SPARE.with(|c| c.set(Some(spare)));
+        }
+    }
+}
+
+impl<'a> PySink<'a> {
+    fn new(a: &'a Api, hooks: Hooks) -> Self {
+        let (slots, arena, used, values) = SPARE.with(|c| c.take()).unwrap_or_default();
+        PySink { a, hooks, keys: KeyCache { slots, arena, used }, cbuf: Vec::new(), values }
+    }
+}
+
+impl PySink<'_> {
+    fn text(&self, s: &[u8]) -> PyResult<PyRef> {
+        str_from(self.a, s, false)
+    }
+}
+
+impl<'a> Sink for PySink<'a> {
+    type Value = PyRef;
+    type Array = usize;
+    type Object = PyRef;
+    type Key = PyRef;
+    type Error = PyErrSet;
+
+    #[inline]
+    fn null(&mut self) -> PyResult<PyRef> {
+        // SAFETY: None is immortal/valid.
+        Ok(unsafe { PyRef::borrowed(self.a, self.a.none) })
+    }
+
+    #[inline]
+    fn boolean(&mut self, v: bool) -> PyResult<PyRef> {
+        let o = if v { self.a.true_ } else { self.a.false_ };
+        // SAFETY: True/False are valid.
+        Ok(unsafe { PyRef::borrowed(self.a, o) })
+    }
+
+    #[inline]
+    fn integer(&mut self, raw: &[u8], value: Option<i64>) -> PyResult<PyRef> {
+        if let Some(h) = self.hooks.parse_int {
+            let s = self.text(raw)?;
+            return call(self.a, h, vec![s]);
+        }
+        if let Some(v) = value {
+            return int(self.a, v);
+        }
+        // Big integer: CPython enforces sys.get_int_max_str_digits() here,
+        // exactly like stdlib's int(literal).
+        self.cbuf.clear();
+        self.cbuf.extend_from_slice(raw);
+        self.cbuf.push(0);
+        // SAFETY: NUL-terminated ASCII digits; GIL held.
+        PyRef::owned(unsafe {
+            (self.a.long_from_string)(self.cbuf.as_ptr() as *const c_char, core::ptr::null_mut(), 10)
+        })
+    }
+
+    #[inline]
+    fn float(&mut self, lit: &FloatLit<'_>) -> PyResult<PyRef> {
+        if let Some(h) = self.hooks.parse_float {
+            let s = self.text(lit.raw)?;
+            return call(self.a, h, vec![s]);
+        }
+        // SAFETY: GIL held.
+        PyRef::owned(unsafe { (self.a.float_from_double)(lit.value()) })
+    }
+
+    fn constant(&mut self, c: Constant) -> PyResult<PyRef> {
+        if let Some(h) = self.hooks.parse_constant {
+            let s = self.text(c.text().as_bytes())?;
+            return call(self.a, h, vec![s]);
+        }
+        // SAFETY: GIL held.
+        PyRef::owned(unsafe { (self.a.float_from_double)(c.value()) })
+    }
+
+    #[inline]
+    fn string(&mut self, s: &[u8], wtf8: bool, _pos: usize) -> PyResult<PyRef> {
+        str_from(self.a, s, wtf8)
+    }
+
+    #[inline]
+    fn key(&mut self, s: &[u8], wtf8: bool, _pos: usize) -> PyResult<PyRef> {
+        if !wtf8 && s.len() <= KEY_CACHE_MAX_LEN {
+            self.keys.get_or_create(self.a, s)
+        } else {
+            str_from(self.a, s, wtf8)
+        }
+    }
+
+    #[inline]
+    fn begin_array(&mut self) -> PyResult<usize> {
+        Ok(self.values.len())
+    }
+
+    #[inline]
+    fn array_push(&mut self, _start: &mut usize, v: PyRef) -> PyResult<()> {
+        self.values.push(v);
+        Ok(())
+    }
+
+    #[inline]
+    fn end_array(&mut self, start: usize) -> PyResult<PyRef> {
+        let n = self.values.len() - start;
+        // SAFETY: GIL held; PyList_SetItem steals the references, and the
+        // drained elements are dropped (released) if anything fails.
+        unsafe {
+            let list = PyRef::owned((self.a.list_new)(n as Ssize))?;
+            for (i, v) in self.values.drain(start..).enumerate() {
+                if (self.a.list_set_item)(list.as_ptr(), i as Ssize, v.into_raw()) != 0 {
+                    return Err(PyErrSet);
+                }
+            }
+            if let Some(h) = self.hooks.array_hook {
+                return call(self.a, h, vec![list]);
+            }
+            Ok(list)
+        }
+    }
+
+    #[inline]
+    fn begin_object(&mut self) -> PyResult<PyRef> {
+        // SAFETY: GIL held.
+        unsafe {
+            if self.hooks.pairs_hook.is_some() {
+                PyRef::owned((self.a.list_new)(0))
+            } else {
+                PyRef::owned((self.a.dict_new)())
+            }
+        }
+    }
+
+    #[inline]
+    fn object_insert(&mut self, obj: &mut PyRef, k: PyRef, v: PyRef) -> PyResult<()> {
+        // SAFETY: GIL held; `obj` is the dict/list created by begin_object.
+        unsafe {
+            if self.hooks.pairs_hook.is_some() {
+                let pair = tuple(self.a, vec![k, v])?;
+                if (self.a.list_append)(obj.as_ptr(), pair.as_ptr()) != 0 {
+                    return Err(PyErrSet);
+                }
+            } else if (self.a.dict_set_item)(obj.as_ptr(), k.as_ptr(), v.as_ptr()) != 0 {
+                return Err(PyErrSet);
+            }
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn end_object(&mut self, obj: PyRef) -> PyResult<PyRef> {
+        if let Some(h) = self.hooks.pairs_hook {
+            return call(self.a, h, vec![obj]);
+        }
+        if let Some(h) = self.hooks.object_hook {
+            return call(self.a, h, vec![obj]);
+        }
+        Ok(obj)
+    }
+}
+
+/// The document bytes of a `str`/`bytes` argument.
+struct Input {
+    data: super::StrData,
+    /// Bytes skipped at the start (UTF-8 BOM of a bytes input).
+    skip: usize,
+    wtf8: bool,
+}
+
+/// Classifies and borrows the input, mirroring `json.loads` preprocessing.
+/// Anything unusual (non-UTF-8 encodings, invalid UTF-8, other types) is
+/// signalled as a fallback so the Python layer can reproduce the stdlib
+/// behaviour (including its exact exceptions).
+unsafe fn input_of(a: &Api, s: Obj) -> PyResult<Input> {
+    // SAFETY: caller passes a live object.
+    let t = unsafe { type_of(a, s) };
+    if t == a.str_type {
+        // SAFETY: exact str.
+        let data = unsafe { str_data(a, s) }?;
+        if data.bytes().starts_with(b"\xEF\xBB\xBF") {
+            return Err(signal(a, SIG_BOM, 0, 0));
+        }
+        let wtf8 = data.surrogates;
+        return Ok(Input { data, skip: 0, wtf8 });
+    }
+    if t == a.bytes_type {
+        // SAFETY: exact bytes object: immutable for its lifetime.
+        let (p, n) = unsafe { ((a.bytes_as_string)(s), (a.bytes_size)(s)) };
+        if p.is_null() || n < 0 {
+            return Err(PyErrSet);
+        }
+        let data = super::StrData { ptr: p as *const u8, len: n as usize, _keep: None, surrogates: false };
+        let b = data.bytes();
+        // json.detect_encoding(): anything but UTF-8 goes to the fallback.
+        let non_utf8 = b.starts_with(b"\xFF\xFE")
+            || b.starts_with(b"\xFE\xFF")
+            || b.starts_with(b"\x00\x00\xFE\xFF")
+            || (b.len() >= 4 && (b[0] == 0 || b[1] == 0))
+            || (b.len() == 2 && (b[0] == 0 || b[1] == 0));
+        if non_utf8 {
+            return Err(signal(a, SIG_FALLBACK, 0, 0));
+        }
+        let skip = if b.starts_with(b"\xEF\xBB\xBF") { 3 } else { 0 };
+        let wtf8 = match validate_wtf8(&b[skip..]) {
+            Ok(w) => w,
+            // Let the stdlib raise its exact UnicodeDecodeError.
+            Err(_) => return Err(signal(a, SIG_FALLBACK, 0, 0)),
+        };
+        return Ok(Input { data, skip, wtf8 });
+    }
+    Err(signal(a, SIG_FALLBACK, 0, 0))
+}
+
+fn options(flags: u32, wtf8: bool) -> ParseOptions {
+    ParseOptions {
+        max_depth: MAX_DEPTH.load(Ordering::Relaxed),
+        allow_nan: true,
+        strict_strings: flags & LOAD_STRICT != 0,
+        input_is_wtf8: wtf8,
+    }
+}
+
+fn parse_error(a: &Api, bytes: &[u8], e: esjson_core::ParseError) -> PyErrSet {
+    let pos = count_chars(&bytes[..e.pos.min(bytes.len())]);
+    let alt = count_chars(&bytes[..e.alt_pos.min(bytes.len())]);
+    signal(a, e.code.as_u32(), pos, alt)
+}
+
+fn loads_impl(a: &Api, s: Obj, flags: u32, hooks: Obj) -> PyResult<PyRef> {
+    // SAFETY: `s` and `hooks` are live objects passed by ctypes.
+    let hooks = unsafe { Hooks::from_tuple(a, hooks) }?;
+    // SAFETY: as above.
+    let input = unsafe { input_of(a, s) }?;
+    let bytes = &input.data.bytes()[input.skip..];
+    let mut sink = PySink::new(a, hooks);
+    // Building many containers triggers cyclic-GC passes that cannot find
+    // anything (a fresh JSON tree has no cycles). Pause the collector while
+    // parsing — only when no user code can run meanwhile (no hooks) and the
+    // GIL guarantees no other thread can observe or change the GC state
+    // between disable and restore (not on free-threaded builds).
+    let pause_gc = hooks.is_none() && a.flags & FLAG_FREE_THREADED == 0;
+    // SAFETY: GIL held.
+    let was_enabled = pause_gc && unsafe { (a.gc_disable)() } != 0;
+    let r = parse::parse(bytes, &options(flags, input.wtf8), &mut sink);
+    if was_enabled {
+        // SAFETY: GIL held; restores the state found above.
+        unsafe { (a.gc_enable)() };
+    }
+    match r {
+        Ok(v) => Ok(v),
+        Err(Error::Sink(e)) => Err(e),
+        Err(Error::Parse(e)) => Err(parse_error(a, bytes, e)),
+    }
+}
+
+/// `loads_default(s)` (METH_O): `json.loads(s)` with stdlib defaults.
+pub(super) unsafe extern "C" fn loads_default(_slf: Obj, s: Obj) -> Obj {
+    guard(|a| loads_impl(a, s, LOAD_STRICT, core::ptr::null_mut()))
+}
+
+/// `loads(s, flags, hooks)` (METH_FASTCALL): `flags` bit 0 = strict,
+/// `hooks` = None or a 5-tuple `(object_hook, object_pairs_hook,
+/// parse_float, parse_int, parse_constant)`.
+pub(super) unsafe extern "C" fn loads(_slf: Obj, args: *const Obj, nargs: Ssize) -> Obj {
+    guard(|a| {
+        // SAFETY: vectorcall arguments.
+        let &[s, flags, hooks] = (unsafe { fast_args(args, nargs) }) else {
+            return Err(raise(a, RaiseCode::BadCall, None));
+        };
+        loads_impl(a, s, arg_i64(a, flags)? as u32, hooks)
+    })
+}
+
+/// `raw_decode(s, idx, flags, hooks)` (METH_FASTCALL): parses one value of
+/// the `str` `s` starting at character `idx`; returns `(value, end)`.
+pub(super) unsafe extern "C" fn raw_decode(_slf: Obj, args: *const Obj, nargs: Ssize) -> Obj {
+    guard(|a| {
+        // SAFETY: vectorcall arguments.
+        let &[s, idx, flags, hooks] = (unsafe { fast_args(args, nargs) }) else {
+            return Err(raise(a, RaiseCode::BadCall, None));
+        };
+        let (idx, flags) = (arg_i64(a, idx)?, arg_i64(a, flags)? as u32);
+        // SAFETY: live objects from CPython.
+        let hooks = unsafe { Hooks::from_tuple(a, hooks) }?;
+        // SAFETY: as above.
+        if idx < 0 || unsafe { type_of(a, s) } != a.str_type {
+            return Err(signal(a, SIG_FALLBACK, 0, 0));
+        }
+        // SAFETY: exact str.
+        let data = unsafe { super::str_data(a, s) }?;
+        let bytes = data.bytes();
+        // Character index -> byte offset.
+        let mut start = bytes.len();
+        let mut seen = 0u64;
+        for (i, &b) in bytes.iter().enumerate() {
+            if b & 0xC0 != 0x80 {
+                if seen == idx as u64 {
+                    start = i;
+                    break;
+                }
+                seen += 1;
+            }
+        }
+        let mut sink = PySink::new(a, hooks);
+        match parse::parse_prefix(bytes, start, &options(flags, data.surrogates), &mut sink) {
+            Ok((v, end)) => {
+                let end_char = idx as usize + count_chars(&bytes[start..end]);
+                tuple(a, vec![v, int(a, end_char as i64)?])
+            }
+            Err(Error::Sink(e)) => Err(e),
+            Err(Error::Parse(e)) => Err(parse_error(a, bytes, e)),
+        }
+    })
+}
+
+#[allow(dead_code)]
+const _: () = assert!(ErrorCode::ExpectingValue as u32 == 1);

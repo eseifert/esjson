@@ -1,0 +1,91 @@
+# Architecture
+
+```
+            Python code:  import esjson as json
+                               │
+┌──────────────────────────────▼───────────────────────────────────────────┐
+│ python/esjson/__init__.py   stdlib-compatible API (loads, dumps, load,   │
+│                             dump, JSONDecoder, JSONEncoder); argument    │
+│                             handling, delegation for custom classes,     │
+│                             JSONDecodeError construction                 │
+│ python/esjson/_native.py    ctypes bootstrap: finds libesjson, collects  │
+│                             the CPython C-API function table, probes the │
+│                             installed stdlib, installs everything        │
+└──────────────┬──────────────────────────────────────▲────────────────────┘
+               │ ctypes (once, at import)              │ builtin functions
+               ▼                                       │ (METH_O / FASTCALL)
+┌──────────────────────────────────────────────────────┴───────────────────┐
+│ libesjson (crates/esjson-capi, Rust, cdylib)                             │
+│   src/lib.rs           public C API (esjson.h): DOM, serializer, writer  │
+│   src/python/          CPython bridge: builds/reads Python objects       │
+│                        through the function table (no libpython link)    │
+└──────────────┬───────────────────────────────────────────────────────────┘
+               │ safe Rust calls
+┌──────────────▼───────────────────────────────────────────────────────────┐
+│ esjson-core (crates/esjson-core, Rust, #![forbid(unsafe_code)])          │
+│   parse.rs   iterative parser, generic over a Sink                       │
+│   number.rs  Eisel–Lemire float parsing, Ryu + Python repr formatting    │
+│   escape.rs  stdlib-identical string escaping   scan.rs  SWAR scanners   │
+│   dom.rs     arena DOM for the C API             writer.rs streaming     │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+## Why ctypes, and how it can still be fast
+
+A conventional extension module is compiled against one CPython version's headers and loaded by the import system. esjson instead ships a plain shared library, `libesjson`, that **does not link against libpython at all**:
+
+1. At import, `_native.py` loads the library with `ctypes.PyDLL` (absolute path inside the package; never a search path) and checks its ABI version.
+2. It fills a `#[repr(C)]` table (`RawApi` in `src/python/api.rs`) with the addresses of ~45 stable C-API functions (`PyDict_SetItem`, `PyUnicode_FromStringAndSize`, ...) taken from `ctypes.pythonapi`, plus a few object pointers (`None`, `str`, ...) and small Python helpers.
+3. `esjson_py_init` validates the table (size, version, no NULL entries) and publishes it; `esjson_py_functions` then creates ordinary *builtin function objects* (`PyCFunction_NewEx` with `METH_O`/`METH_FASTCALL`).
+
+From then on Python calls esjson exactly like a C extension — through CPython's native calling convention, not through libffi. A ctypes call costs ~550 ns; a builtin function call ~30 ns, which matters for small documents.
+
+Consequences:
+
+* **One binary per platform for every CPython version** (3.10–3.15, GIL and free-threaded). Wheels are tagged `py3-none-<platform>`.
+* No C compiler or Python headers are needed to build; only `cargo`.
+* The C API in `esjson.h` is independent of Python and usable from any language.
+
+## Decoding (`loads`)
+
+`esjson_core::parse` is an **iterative** recursive-descent parser: nesting is kept in an explicit stack, so hostile input can never overflow the native stack; `max_depth` (default 1024) bounds it. The parser is generic over a `Sink` trait; the Python sink (`src/python/loads.rs`) creates objects directly while parsing (no intermediate tree):
+
+* strings: `PyUnicode_FromStringAndSize` (CPython validates/decodes); strings with lone surrogates (`"\ud800"`) are WTF-8 encoded and decoded with `surrogatepass`, exactly as the stdlib produces them;
+* integers: `PyLong_FromLongLong`, or `PyLong_FromString` for big values — which enforces `sys.get_int_max_str_digits()` like `int()` does;
+* floats: the parser collects the significand and exponent while scanning; Clinger's fast path or Eisel–Lemire computes the correctly rounded value without re-parsing (std's algorithm is the fallback for > 19 digits);
+* object keys: a **per-call** key cache (1024 direct-mapped slots, keys up to 64 bytes) reuses `str` objects for repeated keys — like the stdlib's `memo` — and saves allocations and hashing. A hit requires a full byte comparison; nothing is shared between calls, threads or interpreters;
+* the cyclic GC is paused while a document is built (it can find nothing in a fresh acyclic tree) — only when no user hooks run and the GIL makes the pause invisible to other threads (never on free-threaded builds).
+
+Errors are reported as `(code, char position)` through a private exception; `__init__.py` turns them into `json.JSONDecodeError` with the stdlib's exact message and position. Inputs the native code does not take (UTF-16/32 bytes, invalid UTF-8, `str` subclasses, `bytearray`) are first normalized exactly the way `json.loads` does, so the stdlib's own exceptions surface.
+
+## Encoding (`dumps`)
+
+`src/python/dumps.rs` walks the objects recursively — guarded exactly like CPython's own encoder by `Py_EnterRecursiveCall` (a real C-stack check on 3.14+) and additionally by `max_depth`. It reproduces the C encoder's decisions in the same order: exact types first, then `str`/`int`/`float` subclasses (encoded by value, never via `__repr__`), list/tuple subclasses via `__iter__`, dict subclasses via `items()`, `frozendict` (3.15), otherwise `default()`.
+
+Reference discipline: exact `str`/`int`/`float`/`bool`/`None` children are written from borrowed references (their encoding cannot run Python code, so nothing can mutate the container meanwhile); every other child becomes an owned reference before user code can run (the stdlib fixed the same class of bug in gh-142831).
+
+Strings are escaped by `esjson_core::escape` (word-at-a-time scanning; long runs of escapes such as CJK text under `ensure_ascii=True` are handled in a tight loop). Floats use Ryu (shortest round-trip, closest to the exact value — the same digits as CPython's `repr`) and a fast path that copies Ryu's output when it already matches `repr`'s layout.
+
+## Matching the installed stdlib
+
+Behaviour of the stdlib `json` changes between versions *and patch releases*. Instead of hard-coding version checks, `_native.py` and `__init__.py` probe the installed stdlib at import time:
+
+| probe | behaviour |
+|---|---|
+| exception notes on errors | 3.14+: `when serializing list item 0` notes |
+| `{}` for empty dict subclasses | empty-dict shortcut before/after gh-110941 |
+| exact dicts via `items()` snapshot | < 3.12; `PyDict_Next` afterwards |
+| trailing-comma messages | 3.13+: `Illegal trailing comma ...` |
+| `array_hook` / `frozendict` | 3.15+ |
+
+## Free-threaded CPython (3.13t+)
+
+* `loads` reads only immutable inputs (`str`, `bytes`; `bytearray` is copied first) and builds private objects; the key cache is per call.
+* `dumps` iterates lists with `PyList_GetItemRef` (atomic strong references, size re-read every step) and dicts inside `PyCriticalSection_Begin/End` (CPython's per-object lock), so concurrent mutation by other threads cannot cause use-after-free.
+* esjson is not an extension module, so importing it never re-enables the GIL.
+
+The experimental JIT only affects Python bytecode; esjson needs nothing special for it.
+
+## Subinterpreters
+
+Not supported: the function table and helper objects are process-wide. Use esjson from the main interpreter.
