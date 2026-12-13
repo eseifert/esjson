@@ -191,6 +191,27 @@ def test_wide_str_surrogates_and_keys(check_loads):
     assert esjson.loads(s) == [big, big]
 
 
+@pytest.mark.parametrize("n", [0, 1, 5, 6, 10, 11, 20, 21, 22, 42, 43, 85, 86, 1000, 100_000])
+def test_dicts_like_stdlib(n):
+    # Same items, order and size as the stdlib's dicts (which insert one by
+    # one), whether or not esjson creates them at their final size.
+    import sys
+
+    for keys in ([f"k{i}" for i in range(n)], [f"k{i % 7}" for i in range(n)], [f"\u20ac{i}" for i in range(n)]):
+        members = ", ".join(f'"{k}": {i}' for i, k in enumerate(keys))
+        doc = f"[{{{members}}}, {{{members}}}]"
+        exp, act = json.loads(doc), esjson.loads(doc)
+        assert act == exp
+        for d, e in zip(act, exp):
+            assert type(d) is dict and list(d) == list(e) and list(d.values()) == list(e.values())
+            assert sys.getsizeof(d) == sys.getsizeof(e)
+        nested = json.dumps({"a": [dict.fromkeys(keys[:50], [{}])], "b": {"c": dict.fromkeys(keys[:9])}})
+        assert sys.getsizeof(esjson.loads(nested)["a"][0]) == sys.getsizeof(json.loads(nested)["a"][0])
+    pairs = '{"b": 1, "a": 2, "b": 3, "c": {"x": 1, "x": 2}}'
+    for kw in ({"object_pairs_hook": list}, {"object_hook": lambda d: sorted(d.items())}, {}):
+        assert esjson.loads(pairs, **kw) == json.loads(pairs, **kw)
+
+
 def test_decoder_methods():
     for dec_cls in (esjson.JSONDecoder, json.JSONDecoder):
         dec = dec_cls()
