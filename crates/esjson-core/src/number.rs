@@ -92,25 +92,39 @@ pub fn write_f64_repr(out: &mut Vec<u8>, v: f64) {
         out.extend_from_slice(b"0.0");
         return;
     }
-    let (mut d, mut e) = shortest_decimal(bits);
-    // Trailing zeros (e.g. 100.0 -> 1 * 10^2): only for integral values in
-    // practice, as the shortest digits of other values end in non-zero.
-    while d % 10 == 0 {
-        d /= 10;
-        e += 1;
-    }
+    let (d, e) = shortest_decimal(bits);
     // The digits (at most 17) as three chunks (1 + 8 + 8, with leading
     // zeros) ending at buf[24]; `dig` starts at the first significant digit
     // and continues with zeros, which the layouts below use as padding.
-    let nd = decimal_len(d);
-    let mut buf = [b'0'; 48];
     let (top, rest) = (d / 100_000_000, d % 100_000_000);
+    let (mid, low) = (eight_digits_ascii((top % 100_000_000) as u32), eight_digits_ascii(rest as u32));
+    let mut buf = [b'0'; 48];
     buf[7] = b'0' + (top / 100_000_000) as u8;
-    buf[8..16].copy_from_slice(&eight_digits_ascii((top % 100_000_000) as u32));
-    buf[16..24].copy_from_slice(&eight_digits_ascii(rest as u32));
+    buf[8..16].copy_from_slice(&mid);
+    buf[16..24].copy_from_slice(&low);
+    let nd = decimal_len(d);
     let dig = &buf[24 - nd..];
     // Position of the decimal point relative to the first digit.
     let decpt = nd as i32 + e;
+    // `d` ends in zeros whenever the value has fewer digits than the
+    // precision Schubfach works at (e.g. 957.020589 -> 95702058900000000),
+    // and for integers. They are counted in the digit chunks: the last
+    // digits are the high bytes (memory order), so it is `leading_zeros / 8`
+    // of the low chunk with its '0' bytes made zero, plus that of the middle
+    // chunk if the low one is all zeros (then the top digit is not zero, as
+    // `d` is not). Unlike dividing by 10 until a digit is left, this takes
+    // no multiplication and no loop whose length varies with the value.
+    // Values with all digits (no zero at the end) skip the count: the length
+    // of the output, which the next value's position depends on, is then
+    // known before the digits are converted.
+    let tz = if d % 10 != 0 {
+        0
+    } else {
+        let zeros = |chunk: [u8; 8]| (u64::from_le_bytes(chunk) ^ 0x3030_3030_3030_3030).leading_zeros() / 8;
+        zeros(low) + u32::from(zeros(low) == 8) * zeros(mid)
+    };
+    // The significant digits; the zeros after them are padding.
+    let nd = nd - tz as usize;
     // Every layout fits in 24 bytes. Writing through a 40-byte window with
     // fixed-size copies (instead of appending variable-length pieces) avoids
     // memcpy calls; the longest copy ends at byte 35.
@@ -590,6 +604,28 @@ mod tests {
         }
         for v in [1234567890123456.0, 999999999999999.9, 1e15, 9007199254740993.0, 0.1, 1.5, 100.0, 123.456] {
             check_against_ryu(v);
+        }
+    }
+
+    #[test]
+    fn exponent_notation_matches_ryu() {
+        // Every digit count (1 to 17; fewer digits leave more zeros at the
+        // end of Schubfach's result) with exponents across the whole range.
+        let mut state = 0x05EE_D0FF_10A7_u64;
+        let rounds = if cfg!(miri) { 1 } else { 20 };
+        for nd in 1..=17u32 {
+            for decpt in [-322, -307, -100, -21, -5, -4, 17, 18, 22, 100, 300, 309] {
+                for _ in 0..rounds {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    let lo = 10u64.pow(nd - 1);
+                    let m = lo + state % (9 * lo);
+                    let v: f64 = format!("{m}e{}", decpt - nd as i32).parse().unwrap();
+                    check_against_ryu(v);
+                    check_against_ryu(-v);
+                }
+            }
         }
     }
 
