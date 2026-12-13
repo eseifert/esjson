@@ -369,16 +369,21 @@ impl<'a> Encoder<'a> {
         Ok(true)
     }
 
-    #[inline]
+    #[inline(always)]
     fn leave_marker(&mut self, o: Obj, marker: bool) {
         if marker {
             // Markers are strictly nested: the last one is ours.
             self.n_markers -= 1;
             if self.n_markers >= MARKER_SCAN {
-                if let Some(d) = self.deep_markers.as_mut() {
-                    d.remove(&(o as usize));
-                }
+                self.leave_deep_marker(o);
             }
+        }
+    }
+
+    #[cold]
+    fn leave_deep_marker(&mut self, o: Obj) {
+        if let Some(d) = self.deep_markers.as_mut() {
+            d.remove(&(o as usize));
         }
     }
 
