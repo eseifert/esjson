@@ -21,7 +21,7 @@ from ctypes import c_int, c_size_t, c_ssize_t, c_uint32, c_void_p, py_object
 
 __all__ = ["available", "load_error", "Signal"]
 
-ABI_VERSION = 8
+ABI_VERSION = 9
 FLAG_FREE_THREADED = 1
 FLAG_ADD_NOTES = 2
 FLAG_EMPTY_DICT_SHORTCUT = 4
@@ -132,6 +132,7 @@ _FUNCS = [
     ("err_exception_matches", "PyErr_ExceptionMatches"),
     ("unicode_from_string", "PyUnicode_FromString"),
     ("object_get_attr_string", "PyObject_GetAttrString"),
+    ("err_no_memory", "PyErr_NoMemory"),
 ]
 
 _OBJECTS = [

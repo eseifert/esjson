@@ -185,6 +185,52 @@ def test_process_wide_key_cache():
         esjson.set_key_cache(old)
 
 
+OOM_SCRIPT = r"""
+import resource, sys
+import esjson
+
+assert esjson.NATIVE
+big = "x" * (32 << 20)
+cases = {
+    "dumps": lambda: esjson.dumps([big] * 32),
+    "dumpb": lambda: esjson.dumpb([big] * 32),
+    "dumps indent": lambda: esjson.dumps([[big]] * 32, indent=4),
+    "loads escapes bytes": lambda: esjson.loads(escaped_bytes),
+    "loads escapes str": lambda: esjson.loads(escaped_str),
+    "loads array": lambda: esjson.loads(numbers),
+}
+escaped_bytes = b'["' + b"\\n" * (96 << 20) + b'"]'
+escaped_str = '["' + "\\u00e9" * (40 << 20) + '"]'
+numbers = b"[" + b"1," * (48 << 20) + b"1]"
+soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+for name, case in cases.items():
+    with open("/proc/self/status") as f:
+        vm = next(int(line.split()[1]) for line in f if line.startswith("VmSize")) * 1024
+    # Every case needs well over this much more memory.
+    resource.setrlimit(resource.RLIMIT_AS, (vm + (64 << 20), hard))
+    try:
+        case()
+        print(name, "no error")
+    except MemoryError:
+        print(name, "MemoryError")
+    finally:
+        resource.setrlimit(resource.RLIMIT_AS, (soft, hard))
+print(esjson.loads(esjson.dumps({"still": ["alive"]})))
+"""
+
+
+@pytest.mark.skipif(not esjson.NATIVE or not sys.platform.startswith("linux"), reason="native backend, RLIMIT_AS")
+def test_out_of_memory_raises_memory_error():
+    # Buffers that grow with the input or output are allocated fallibly:
+    # running out of memory raises MemoryError instead of aborting.
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path))
+    out = subprocess.run([sys.executable, "-c", OOM_SCRIPT], capture_output=True, text=True, env=env, timeout=300)
+    assert out.returncode == 0, out.stderr[-2000:]
+    lines = out.stdout.splitlines()
+    assert lines[-1] == "{'still': ['alive']}", out.stdout
+    assert all(line.endswith("MemoryError") for line in lines[:-1]), out.stdout
+
+
 def test_key_cache_collisions_never_confuse_keys():
     # These keys have the same 64-bit hash in esjson's key caches (the second
     # half differs by 0x01 per byte, which the hash rotates onto a case flip

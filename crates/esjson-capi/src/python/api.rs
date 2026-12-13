@@ -22,7 +22,7 @@ pub type Obj = *mut PyObject;
 pub type Ssize = isize;
 
 /// Version of the table layout; bump on any change to [`RawApi`].
-pub const ABI_VERSION: u32 = 8;
+pub const ABI_VERSION: u32 = 9;
 
 /// Flag: free-threaded CPython build (no GIL); containers are snapshotted
 /// before iteration in `dumps`.
@@ -220,6 +220,7 @@ api_table! {
     err_exception_matches: fn(Obj) -> c_int,
     unicode_from_string: fn(*const c_char) -> Obj,
     object_get_attr_string: fn(Obj, *const c_char) -> Obj,
+    err_no_memory: fn() -> Obj,
 }
 
 // SAFETY: the table only holds addresses of functions and of immortal (or

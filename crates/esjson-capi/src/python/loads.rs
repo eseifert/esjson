@@ -11,8 +11,8 @@ use esjson_core::{Error, ErrorCode};
 use super::api::{FLAG_FREE_THREADED, MAX_DEPTH, Obj, Ssize};
 use super::fast::{self, StrView};
 use super::{
-    Api, PyErrSet, PyRef, PyResult, RaiseCode, arg_i64, call, fast_args, guard, int, raise, signal, str_data, str_from,
-    tuple, type_of,
+    Api, PyErrSet, PyRef, PyResult, RaiseCode, arg_i64, call, fast_args, guard, int, no_memory, raise, signal,
+    str_data, str_from, tuple, type_of,
 };
 
 /// Signal codes beyond `ErrorCode`.
@@ -101,7 +101,9 @@ impl KeyCache {
             return Ok(unsafe { PyRef::borrowed(a, obj) });
         }
         let k = str_from(a, s, false)?;
-        if self.arena.len() + s.len() <= u32::MAX as usize {
+        // The arena grows with the input; if it cannot, the key is simply
+        // not cached.
+        if self.arena.len() + s.len() <= u32::MAX as usize && self.arena.try_reserve(s.len()).is_ok() {
             let off = self.arena.len() as u32;
             self.arena.extend_from_slice(s);
             if obj.is_null() {
@@ -458,6 +460,9 @@ impl<'a> Sink for PySink<'a> {
         // Big integer: CPython enforces sys.get_int_max_str_digits() here,
         // exactly like stdlib's int(literal).
         self.cbuf.clear();
+        if self.cbuf.try_reserve(raw.len() + 1).is_err() {
+            return Err(no_memory(self.a));
+        }
         self.cbuf.extend_from_slice(raw);
         self.cbuf.push(0);
         // SAFETY: NUL-terminated ASCII digits; GIL held.
@@ -512,6 +517,10 @@ impl<'a> Sink for PySink<'a> {
 
     #[inline]
     fn array_push(&mut self, _start: &mut usize, v: PyRef) -> PyResult<()> {
+        // Items of all open arrays: grows with the input, so fallibly.
+        if self.values.len() == self.values.capacity() && self.values.try_reserve(1).is_err() {
+            return Err(no_memory(self.a));
+        }
         self.values.push(v);
         Ok(())
     }
@@ -685,10 +694,24 @@ fn options(flags: u32, wtf8: bool) -> ParseOptions {
     }
 }
 
+/// The exception for a parse error of UTF-8 input (positions converted to
+/// character indices).
 fn parse_error(a: &Api, bytes: &[u8], e: esjson_core::ParseError) -> PyErrSet {
+    if e.code == ErrorCode::OutOfMemory {
+        return no_memory(a);
+    }
     let pos = count_chars(&bytes[..e.pos.min(bytes.len())]);
     let alt = count_chars(&bytes[..e.alt_pos.min(bytes.len())]);
     signal(a, e.code.as_u32(), pos, alt)
+}
+
+/// The exception for a parse error of code-unit input (positions are
+/// character indices already).
+fn units_error(a: &Api, e: esjson_core::ParseError) -> PyErrSet {
+    if e.code == ErrorCode::OutOfMemory {
+        return no_memory(a);
+    }
+    signal(a, e.code.as_u32(), e.pos, e.alt_pos)
 }
 
 pub(super) fn loads_impl(a: &Api, s: Obj, flags: u32, hooks: Obj) -> PyResult<PyRef> {
@@ -741,7 +764,7 @@ pub(super) fn loads_impl(a: &Api, s: Obj, flags: u32, hooks: Obj) -> PyResult<Py
         Err(Error::Sink(e)) => Err(e),
         Err(Error::Parse(e)) => Err(match utf8 {
             Some(bytes) => parse_error(a, bytes, e),
-            None => signal(a, e.code.as_u32(), e.pos, e.alt_pos),
+            None => units_error(a, e),
         }),
     }
 }
@@ -785,7 +808,7 @@ pub(super) unsafe extern "C" fn raw_decode(_slf: Obj, args: *const Obj, nargs: S
         let units = |r: Result<(PyRef, usize), Error<PyErrSet>>| match r {
             Ok((v, end)) => tuple(a, vec![v, int(a, end as i64)?]),
             Err(Error::Sink(e)) => Err(e),
-            Err(Error::Parse(e)) => Err(signal(a, e.code.as_u32(), e.pos, e.alt_pos)),
+            Err(Error::Parse(e)) => Err(units_error(a, e)),
         };
         if a.layout.has(fast::LAYOUT_STR_KINDS) {
             // SAFETY: exact str (immutable), alive for this call.

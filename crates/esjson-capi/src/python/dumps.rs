@@ -28,7 +28,8 @@ use super::api::{
 };
 use super::fast::{self, LAYOUT_FLOAT, LAYOUT_INT, LAYOUT_LIST, LAYOUT_STR, LAYOUT_STR_KINDS, LAYOUT_TUPLE, StrView};
 use super::{
-    Api, PyErrSet, PyRef, PyResult, RaiseCode, arg_i64, call, fast_args, guard, int, raise, str_data, type_of,
+    Api, PyErrSet, PyRef, PyResult, RaiseCode, arg_i64, call, fast_args, guard, int, no_memory, raise, str_data,
+    type_of,
 };
 
 /// Dumps flags (must match `esjson/__init__.py`).
@@ -50,6 +51,16 @@ const SHALLOW_DEPTH: usize = 32;
 
 /// Number of ancestors checked by linear scan before the hash set is used.
 const MARKER_SCAN: usize = 32;
+
+/// Output room made at the start of every list or dict item (and of the
+/// document): enough for everything of bounded size that one item writes
+/// without checking — a separator and a key separator of up to two bytes,
+/// the window of a short key (`MAX_SHORT_KEY_LEN`), one literal or number
+/// (`MAX_NUMBER_LEN`), an opening bracket or the brackets of an empty
+/// container. Everything else (strings, longer separators, indentation, big
+/// integers, closing brackets) makes its own room first.
+const ITEM_ROOM: usize = 256;
+const _: () = assert!(2 + escape::MAX_SHORT_KEY_LEN + 2 + number::MAX_NUMBER_LEN + 2 <= ITEM_ROOM);
 
 /// Largest output buffer kept around between calls.
 const KEEP_BUFFER: usize = 1 << 20;
@@ -102,36 +113,59 @@ impl<'a> Encoder<'a> {
         Layout { indent: self.indent, item_sep: self.item_sep, key_sep: self.key_sep }
     }
 
+    /// Makes room for `n` more bytes of output. Every write is covered by a
+    /// call with an upper bound of what it appends (including the fixed-size
+    /// windows of the core writers), either its own or the one of its item
+    /// (`ITEM_ROOM`), so the writes themselves never reallocate; growing
+    /// here is fallible and raises `MemoryError` instead of aborting.
     #[inline(always)]
-    fn newline(&mut self, level: usize) {
-        if self.indent.is_some() {
+    fn room(&mut self, n: usize) -> PyResult<()> {
+        // Spare capacity (cannot underflow; unchecked like Vec's own check).
+        if self.out.spare_capacity_mut().len() >= n { Ok(()) } else { self.grow(n) }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn grow(&mut self, n: usize) -> PyResult<()> {
+        self.out.try_reserve(n).map_err(|_| no_memory(self.a))
+    }
+
+    #[inline(always)]
+    fn newline(&mut self, level: usize) -> PyResult<()> {
+        if let Some(ind) = self.indent {
+            self.room(ind.len().saturating_mul(level).saturating_add(1))?;
             let l = self.layout();
             l.newline(&mut self.out, level);
         }
+        Ok(())
     }
 
     /// The key separator (`": "` or `":"` nearly always): fixed-size
     /// writes instead of a variable-length copy.
     #[inline(always)]
-    fn key_separator(&mut self) {
+    fn key_separator(&mut self) -> PyResult<()> {
         match self.key_sep {
             [a] => self.out.push(*a),
             [a, b] => self.out.extend_from_slice(&[*a, *b]),
-            sep => self.out.extend_from_slice(sep),
+            sep => {
+                self.room(sep.len())?;
+                self.out.extend_from_slice(sep);
+            }
         }
+        Ok(())
     }
 
     #[inline(always)]
-    fn separator(&mut self) {
+    fn separator(&mut self) -> PyResult<()> {
         match self.item_sep {
             [a] => self.out.push(*a),
             [a, b] => self.out.extend_from_slice(&[*a, *b]),
-            sep => self.out.extend_from_slice(sep),
+            sep => {
+                self.room(sep.len())?;
+                self.out.extend_from_slice(sep);
+            }
         }
-        if self.indent.is_some() {
-            let l = self.layout();
-            l.newline(&mut self.out, self.level);
-        }
+        self.newline(self.level)
     }
 
     // ---------------------------------------------------------------- scalars
@@ -145,6 +179,7 @@ impl<'a> Encoder<'a> {
         if d.surrogates && !ascii {
             self.surrogates = true;
         }
+        self.room(escape::max_str_len(d.bytes().len()))?;
         escape::write_str(&mut self.out, d.bytes(), ascii);
         Ok(())
     }
@@ -160,18 +195,22 @@ impl<'a> Encoder<'a> {
             // SAFETY: exact str, alive for this call.
             match unsafe { fast::str_view(l, p) } {
                 Some(StrView::Ascii(b)) => {
+                    self.room(escape::max_str_len(b.len()))?;
                     escape::write_str(&mut self.out, b, ascii);
                     return Ok(());
                 }
                 Some(StrView::Ucs1(u)) => {
+                    self.room(escape::max_units_len(u.len()))?;
                     escape::write_units(&mut self.out, u, ascii);
                     return Ok(());
                 }
                 Some(StrView::Ucs2(u)) => {
+                    self.room(escape::max_units_len(u.len()))?;
                     self.surrogates |= escape::write_units(&mut self.out, u, ascii);
                     return Ok(());
                 }
                 Some(StrView::Ucs4(u)) => {
+                    self.room(escape::max_units_len(u.len()))?;
                     self.surrogates |= escape::write_units(&mut self.out, u, ascii);
                     return Ok(());
                 }
@@ -180,6 +219,7 @@ impl<'a> Encoder<'a> {
         } else if l.has(LAYOUT_STR) {
             // SAFETY: exact str, alive for this call.
             if let Some(b) = unsafe { fast::ascii_str(l, p) } {
+                self.room(escape::max_str_len(b.len()))?;
                 escape::write_str(&mut self.out, b, ascii);
                 return Ok(());
             }
@@ -198,6 +238,7 @@ impl<'a> Encoder<'a> {
             if v == -1 && !unsafe { (a.err_occurred)() }.is_null() {
                 return Err(PyErrSet);
             }
+            self.room(number::MAX_NUMBER_LEN)?;
             number::write_i64(&mut self.out, v);
             return Ok(());
         }
@@ -210,6 +251,7 @@ impl<'a> Encoder<'a> {
         let s = PyRef::owned(unsafe { (a.object_str)(exact.as_ptr()) })?;
         // SAFETY: `s` is an exact str (ASCII digits).
         let d = unsafe { str_data(a, s.as_ptr()) }?;
+        self.room(d.bytes().len())?;
         self.out.extend_from_slice(d.bytes());
         Ok(())
     }
@@ -226,6 +268,7 @@ impl<'a> Encoder<'a> {
         if !v.is_finite() && !self.flag(D_ALLOW_NAN) {
             return Err(raise(a, RaiseCode::NonFinite, Some(o)));
         }
+        self.room(number::MAX_NUMBER_LEN)?;
         number::write_f64_repr(&mut self.out, v);
         Ok(())
     }
@@ -235,6 +278,7 @@ impl<'a> Encoder<'a> {
     /// if the general path is needed.
     #[inline(always)]
     fn try_inline(&mut self, p: Obj) -> PyResult<bool> {
+        // Literals and numbers fit in the item's room (strings make their own).
         let a = self.a;
         if p == a.none {
             self.out.extend_from_slice(b"null");
@@ -539,12 +583,15 @@ impl<'a> Encoder<'a> {
         };
         self.out.push(b'[');
         self.level += 1;
-        self.newline(self.level);
         let mut i: Ssize = 0;
-        let mut result = Ok(());
+        let mut result = self.newline(self.level);
         let ft_list = is_list && free_threaded;
         // Re-read the size each step: default() may shrink the list.
-        while i < size(p) {
+        while result.is_ok() && i < size(p) {
+            if let Err(e) = self.room(ITEM_ROOM) {
+                result = Err(e);
+                break;
+            }
             if ft_list {
                 // No GIL: other threads may mutate the list at any time.
                 // PyList_GetItemRef returns a strong reference atomically
@@ -562,7 +609,10 @@ impl<'a> Encoder<'a> {
                     }
                 };
                 if i > 0 {
-                    self.separator();
+                    if let Err(e) = self.separator() {
+                        result = Err(e);
+                        break;
+                    }
                 }
                 if let Err(e) = self.value(item.as_ptr()) {
                     self.note(o, Note::ListItem(i));
@@ -589,7 +639,10 @@ impl<'a> Encoder<'a> {
                 break;
             }
             if i > 0 {
-                self.separator();
+                if let Err(e) = self.separator() {
+                    result = Err(e);
+                    break;
+                }
             }
             let step = match self.try_inline(r) {
                 Ok(true) => Ok(()),
@@ -611,7 +664,8 @@ impl<'a> Encoder<'a> {
         self.leave();
         result?;
         self.leave_marker(o, marker);
-        self.newline(self.level);
+        self.newline(self.level)?;
+        self.room(1)?;
         self.out.push(b']');
         Ok(())
     }
@@ -638,11 +692,14 @@ impl<'a> Encoder<'a> {
         };
         self.out.push(b'[');
         self.level += 1;
-        self.newline(self.level);
         let mut i: Ssize = 0;
-        let mut result = Ok(());
+        let mut result = self.newline(self.level);
         // Re-read the size each step: default() may shrink the list.
-        while i < len(o) {
+        while result.is_ok() && i < len(o) {
+            if let Err(e) = self.room(ITEM_ROOM) {
+                result = Err(e);
+                break;
+            }
             // SAFETY: index in range (size read just now); borrowed item.
             let r = unsafe { fast::list_item(l, o, i) };
             if r.is_null() {
@@ -650,7 +707,10 @@ impl<'a> Encoder<'a> {
                 break;
             }
             if i > 0 {
-                self.separator();
+                if let Err(e) = self.separator() {
+                    result = Err(e);
+                    break;
+                }
             }
             let step = match self.try_inline(r) {
                 Ok(true) => Ok(()),
@@ -672,7 +732,8 @@ impl<'a> Encoder<'a> {
         self.leave();
         result?;
         self.leave_marker(o, marker);
-        self.newline(self.level);
+        self.newline(self.level)?;
+        self.room(1)?;
         self.out.push(b']');
         Ok(())
     }
@@ -695,6 +756,7 @@ impl<'a> Encoder<'a> {
                 // SAFETY: exact str, kept alive by the dict; no Python code
                 // runs while its bytes are used.
                 if let Some(b) = unsafe { fast::ascii_str(l, k) } {
+                    // The window fits in the item's room.
                     if escape::write_short_key(&mut self.out, seps, first, b, ascii) {
                         return Ok(true);
                     }
@@ -711,12 +773,12 @@ impl<'a> Encoder<'a> {
         let t = unsafe { type_of(a, k) };
         if t == a.str_type {
             if !first {
-                self.separator();
+                self.separator()?;
             } else {
-                self.newline(self.level);
+                self.newline(self.level)?;
             }
             self.write_exact_str(k)?;
-            self.key_separator();
+            self.key_separator()?;
             return Ok(true);
         }
         // SAFETY: type object.
@@ -756,18 +818,19 @@ impl<'a> Encoder<'a> {
             return Err(raise(a, RaiseCode::BadKey, Some(k)));
         }
         if !first {
-            self.separator();
+            self.separator()?;
         } else {
-            self.newline(self.level);
+            self.newline(self.level)?;
         }
         if is_str {
             self.write_str(k)?;
         } else {
+            self.room(text.len() + 2)?;
             self.out.push(b'"');
             self.out.extend_from_slice(&text);
             self.out.push(b'"');
         }
-        self.key_separator();
+        self.key_separator()?;
         Ok(true)
     }
 
@@ -809,6 +872,9 @@ impl<'a> Encoder<'a> {
         r
     }
 
+    // Kept out of `dict`: inlined there, LLVM turns the fixed-size writes of
+    // the key loop into memcpy calls (13% more instructions on citm_catalog).
+    #[inline(never)]
     fn dict_body(&mut self, o: Obj, exact: bool) -> PyResult<()> {
         let a = self.a;
         let marker = self.enter_marker(o)?;
@@ -827,6 +893,9 @@ impl<'a> Encoder<'a> {
             let ip = items.as_ptr();
             let mut i = 0;
             let result = loop {
+                if let Err(e) = self.room(ITEM_ROOM) {
+                    break Err(e);
+                }
                 // SAFETY: list; GIL held.
                 if i >= unsafe { (a.list_size)(ip) } {
                     break Ok(());
@@ -875,6 +944,9 @@ impl<'a> Encoder<'a> {
             // deadlock). Other threads cannot mutate the dict meanwhile.
             let _cs = CriticalSection::enter(a, d);
             let result = loop {
+                if let Err(e) = self.room(ITEM_ROOM) {
+                    break Err(e);
+                }
                 let mut k: Obj = core::ptr::null_mut();
                 let mut v: Obj = core::ptr::null_mut();
                 // SAFETY: exact dict (or private copy); GIL held.
@@ -895,8 +967,9 @@ impl<'a> Encoder<'a> {
         }
         self.leave_marker(o, marker);
         if !first {
-            self.newline(self.level);
+            self.newline(self.level)?;
         }
+        self.room(1)?;
         self.out.push(b'}');
         Ok(())
     }
@@ -979,7 +1052,10 @@ pub(super) fn dumps_impl<'a>(
     // 4 MiB), which made glibc return the freed buffer to the OS after every
     // large call and page it in again (1,000 page faults per call measured
     // for canada.json).
-    enc.out.reserve(4096);
+    // Also the room of the top-level value (ITEM_ROOM).
+    if enc.out.try_reserve(4096).is_err() {
+        return Err(no_memory(a));
+    }
     let result = match enc.value(obj) {
         Ok(()) => {
             let o = &enc.out;

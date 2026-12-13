@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+
+- Running out of memory in `loads`, `dumps` and `dumpb` raises `MemoryError` instead of aborting the process.
+
 ### Added
 
 - C API: status `ESJSON_E_OUT_OF_MEMORY` (18) when a buffer of the parser or document cannot grow.

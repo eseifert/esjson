@@ -176,6 +176,17 @@ pub enum RaiseCode {
     BadCall = 7,
 }
 
+/// Raises `MemoryError` (without allocating, unlike [`raise`]) and returns
+/// the marker: for buffers whose size depends on the input or output, which
+/// are allocated fallibly instead of aborting the process.
+#[cold]
+#[inline(never)]
+pub fn no_memory(a: &Api) -> PyErrSet {
+    // SAFETY: GIL held; PyErr_NoMemory sets MemoryError and returns NULL.
+    unsafe { (a.err_no_memory)() };
+    PyErrSet
+}
+
 /// Raises an exception through the Python helper and returns the marker.
 pub fn raise(a: &Api, code: RaiseCode, obj: Option<Obj>) -> PyErrSet {
     // SAFETY: valid objects; GIL held.

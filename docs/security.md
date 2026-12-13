@@ -35,10 +35,13 @@ Goals, in order: no memory-safety violation; never accept or produce something t
 | integer digits | `sys.get_int_max_str_digits()` (4300) | `ValueError`, same as `int()`; prevents quadratic conversion (CVE-2020-10735) |
 | key cache | 1024 slots × keys ≤ 64 bytes, per call; plus one process-wide cache of the same size (GIL builds, inputs ≤ 64 KiB) | direct mapped: O(1) per key even for colliding keys (no hash flooding); every hit is verified by comparing the full key bytes |
 | circular references | ancestor set: linear scan for 32 levels, hash set beyond | O(1) per container even for deep structures |
+| memory | what the allocator grants | `MemoryError` (C API parsing: `ESJSON_E_OUT_OF_MEMORY`) instead of aborting the process |
 
 The C API additionally offers `max_int_digits`, a duplicate-key check (`ESJSON_PARSE_REJECT_DUPLICATE_KEYS`) and rejects lone surrogates and NaN by default (strict RFC 8259); input larger than 2 GiB is rejected.
 
 Memory use is proportional to the input: building Python objects for a large valid document needs a multiple of its size (as with every JSON library). **Limit the input size in your application** (e.g. the HTTP body size).
+
+Running out of memory raises `MemoryError` instead of aborting the process (Rust's default reaction to a failed allocation). Every buffer whose size depends on the input or output grows fallibly (`try_reserve`): the `dumps` output, the parser's scratch buffers and container stack, the `loads` value stack, and the nodes and strings of a C API document. `dumps` makes room before each list or dict item and before every write of unbounded size, using upper bounds of what the core writers append (unit tests check that the writers never grow a buffer reserved with these bounds). A test runs `dumps` and `loads` under an address-space limit (`RLIMIT_AS`). Allocations of small fixed size, and the C API's streaming writer and document serializer, still abort when the allocator fails.
 
 ### No parser differentials
 
