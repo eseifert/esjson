@@ -1,0 +1,73 @@
+# Security design
+
+To report a vulnerability, see [SECURITY.md](../SECURITY.md).
+
+## Threat model
+
+esjson is typically used to parse JSON received from untrusted parties (HTTP bodies, message queues, files) and to serialize application data. We assume:
+
+* **Input documents are hostile**: arbitrary bytes, arbitrary size, crafted to crash the process, exhaust CPU/memory, or be interpreted differently by esjson than by other parsers.
+* **Python objects passed to `dumps` are trusted code**, but may be self-referential, huge, or mutated concurrently (other threads, or `default=` callbacks).
+* **The installation is trusted**: whoever can replace files in `site-packages` already controls the process.
+
+Goals, in order: no memory-safety violation; never accept or produce something the stdlib would not (no parser differentials); bounded, input-proportional resource use; clear errors.
+
+## Measures
+
+### Memory safety
+
+* **The parser and serializer core (`esjson-core`) contains no `unsafe` code** (`#![forbid(unsafe_code)]`): every buffer access is bounds checked. Word-at-a-time scanning uses safe integer arithmetic on checked slices.
+* `unsafe` is confined to the FFI layer (`esjson-capi`): the public C API (`src/lib.rs`, pointer/length validation) and the CPython bridge (`src/python/`). Every `unsafe` block carries a `SAFETY:` comment (enforced by `clippy::undocumented_unsafe_blocks`).
+* CPython references are owned by an RAII type (`PyRef`) that releases them on every path, including errors and panics.
+* Borrowed references are used only where no Python code can run before the last use; anything else is converted to an owned reference first.
+* Panics never cross the C boundary: every exported function that does real work runs under `catch_unwind` (a panic becomes `ESJSON_E_INTERNAL` / `SystemError`); for the trivial accessors, Rust guarantees that a panic reaching an `extern "C"` boundary aborts instead of unwinding (they only use non-panicking, checked lookups).
+* Release builds keep integer-overflow checks enabled (`overflow-checks = true`).
+* Inputs are only borrowed from immutable objects (`str`, `bytes`) kept alive by the caller; `bytearray` input is copied before parsing, so a hook cannot resize the buffer under the parser.
+* Free-threaded builds: lists are read with `PyList_GetItemRef`, dicts under `PyCriticalSection` — concurrent mutation cannot cause use-after-free (the 3.14 stdlib encoder itself takes no locks there).
+
+### Resource limits
+
+| limit | default | behaviour |
+|---|---|---|
+| nesting depth (`loads`, `dumps`) | 1024 (`esjson.set_max_depth`) | `RecursionError`; the parser is iterative, so even a 10 MB `[[[[…` costs only a linear scan |
+| C stack (`dumps`) | CPython's own check | `Py_EnterRecursiveCall`, like the stdlib encoder |
+| integer digits | `sys.get_int_max_str_digits()` (4300) | `ValueError`, same as `int()`; prevents quadratic conversion (CVE-2020-10735) |
+| key cache | 1024 slots × 64-byte keys, per call | direct mapped: O(1) per key even for colliding keys (no hash flooding) |
+| circular references | ancestor set: linear scan for 32 levels, hash set beyond | O(1) per container even for deep structures |
+
+The C API additionally offers `max_int_digits`, a duplicate-key check (`ESJSON_PARSE_REJECT_DUPLICATE_KEYS`) and rejects lone surrogates and NaN by default (strict RFC 8259); input larger than 2 GiB is rejected.
+
+Memory use is proportional to the input: building Python objects for a large valid document needs a multiple of its size (as with every JSON library). **Limit the input size in your application** (e.g. the HTTP body size).
+
+### No parser differentials
+
+esjson accepts exactly what `json.loads` accepts and produces exactly what `json.dumps` produces; differences between parsers are a known source of vulnerabilities (e.g. a gateway and a service reading different values from the same document).
+
+* Grammar, escapes, surrogate handling, number syntax, duplicate keys (last wins), whitespace and BOM handling mirror CPython's `_json.c`.
+* Version-specific stdlib behaviour is **probed at import**, not assumed.
+* Differential tests against the stdlib of the running interpreter (`tests/python`): curated edge cases, every option combination, and Hypothesis property tests over random text, random bytes and random object trees. Floats are checked bit-exactly on millions of values.
+* No cross-call state: the key cache lives for one call, so one request can never influence how another is decoded (a hash-only global key cache is how key confusion bugs arise in other libraries).
+
+### Testing
+
+* `cargo test` (core and C API), Miri on the core in CI.
+* C API tests compiled with AddressSanitizer and UndefinedBehaviorSanitizer (`tests/c/run.sh`).
+* Fuzzing with cargo-fuzz/libFuzzer (`fuzz/`): parser (with every option combination), serialize→parse fixed points, streaming writer state machine, float formatting/parsing against std. CI runs a smoke pass on every change.
+* Python tests on CPython 3.10–3.15 including free-threaded builds, on Linux, macOS and Windows.
+
+### Library loading
+
+`_native.py` loads `libesjson` only from an absolute path inside the installed package (or, in a source checkout, from its `target/` directory) — never through the dynamic loader's search path or the current directory. The `ESJSON_LIBRARY` override is ignored when Python runs with `-E`/`-I`. The library verifies the ABI version and the size of the function table before using it, and refuses an incomplete table. Inside subinterpreters the native backend is disabled (stdlib fallback).
+
+### Supply chain
+
+* Rust dependencies: `ryu` (float formatting, by the serde maintainer) — nothing else at runtime. `cargo-deny` checks licenses, advisories and sources in CI; `Cargo.lock` is committed and builds use `--locked`.
+* GitHub Actions are pinned to commit SHAs; Dependabot keeps them current.
+* Releases are published with PyPI trusted publishing (OIDC, no API tokens) and attestations.
+* Benchmark-only Python dependencies are pinned with hashes (`bench/requirements.txt`) and never installed with esjson.
+
+## Known limitations
+
+* Subinterpreters use the stdlib fallback.
+* The C API's DOM keeps the whole document in memory; for streaming output use the writer API.
+* `PyUnicode_AsUTF8AndSize` caches a UTF-8 copy inside non-ASCII `str` objects that are encoded or decoded (as orjson does); this is bounded by the size of those strings.

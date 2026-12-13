@@ -1,0 +1,20 @@
+name: Bug report
+description: Something behaves differently from the stdlib json module, crashes, or is wrong.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "**Security issues must not be reported here** — see SECURITY.md (private reporting)."
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: Code and input, plus what `json` (stdlib) does for comparison.
+      render: python
+    validations: { required: true }
+  - type: textarea
+    id: env
+    attributes:
+      label: Environment
+      description: "`python -VV`, `python -c 'import esjson; print(esjson.__version__, esjson.NATIVE)'`, OS/architecture"
+    validations: { required: true }
