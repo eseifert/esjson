@@ -104,6 +104,17 @@ def test_bytes_utf8_checked_lazily(b, check_loads):
         assert calls[0] == calls[1]
 
 
+@pytest.mark.parametrize("n", range(1, 26))
+def test_digit_runs(n, check_loads):
+    # Digits are read up to eight at a time: every run length around those
+    # steps and the 19 significant digits, at the end of the input or not.
+    d = "9876543210123456789012345"[:n]
+    for s in (d, "-" + d, "0." + d, d + "." + d, "1." + d + "e5", "0.000" + d, d + ".0" + d, f"[{d}]",
+              f'{{"a": {d}.{d}}}', f"[{d}e-{n}, {d}]", f"[0.{d}x]", f"{d}5"):
+        check_loads(s)
+        check_loads(s.encode())
+
+
 def test_types_and_strict(check_loads):
     for bad in (None, 1, 1.5, [], memoryview(b"1"), object()):
         check_loads(bad)

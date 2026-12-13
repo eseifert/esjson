@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - `loads` of `bytes` is up to 33% faster on non-ASCII text: UTF-8 is checked while strings are created instead of in a separate pass.
 - `loads` shares one `str` between equal short ASCII values of documents from 4 KiB (records: 13% less memory, 5% faster); equal values may now be one object.
+- `loads` reads up to eight digits of a number per step, also the last ones (`canada.json` 4% fewer instructions).
 - `dumps`/`dumpb` format floats faster (`canada.json` 6%, `records.json` 4.5%): fewer mispredicted branches.
 - `dumps`/`dumpb` have less overhead per container (`small.json` 5.7%, `twitter.json` 4.8% fewer cycles).
 
