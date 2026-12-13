@@ -9,7 +9,7 @@ json.loads('{"a": [1, 2.5, null]}')
 json.dumps(data, indent=2, sort_keys=True, default=str)
 ```
 
-* **Drop-in**: same functions, keyword arguments, output and exceptions as the standard library — including `cls=`, every hook, `indent`, `separators`, `ensure_ascii`, `NaN` handling, big integers and error positions. Verified by differential tests against the stdlib of every supported CPython version and by CPython's own `test_json` suite.
+* **Drop-in**: same functions, keyword arguments, output and exceptions as the standard library — including `cls=`, every hook, `indent`, `separators`, `ensure_ascii`, `NaN` handling, big integers and error positions. Verified by differential tests against the stdlib of every supported CPython version and by CPython's own `test_json` suite, which passes on 3.10–3.15 ([results](docs/compatibility.md#cpython-test_json-results)).
 * **Fast**: 2–8× faster than `json` on typical documents, with identical results (details and the one exception below).
 * **Safe**: the parser/serializer core is Rust with `#![forbid(unsafe_code)]`; hostile nesting, huge numbers and adversarial keys are bounded; fuzzed and sanitizer-tested.
 * **One wheel for every Python**: the Rust library is loaded through ctypes and never links libpython, so one binary per platform serves CPython 3.10–3.15, including free-threaded (`3.14t`, `3.15t`) builds.

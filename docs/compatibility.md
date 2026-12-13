@@ -25,6 +25,23 @@ Verified by the differential test-suite (`tests/python`) on every version above,
 
 In addition, CPython's own `test_json` suite passes with esjson in place of the C implementation on every version above, including the free-threaded builds; run it with `python tests/cpython/run_test_json.py` (it downloads the suite for the running interpreter's version).
 
+### CPython `test_json` results
+
+The suite of the matching CPython release, with its `CTest` classes bound to esjson (the `PyTest` classes keep testing the stdlib's pure-Python implementation), run on 2026-12-13 at commit `f2940d4` on Linux x86-64:
+
+| CPython | tests | result | skipped |
+|---|---:|---|---|
+| 3.10.20 | 170 | ✅ OK | 1 |
+| 3.11.15 | 168 | ✅ OK | 1 |
+| 3.12.13 | 180 | ✅ OK | 1 |
+| 3.13.18 | 201 | ✅ OK | 1 |
+| 3.14.10 | 225 | ✅ OK | 1 |
+| 3.14.10 free-threaded | 225 | ✅ OK | 1 |
+| 3.15.2 | 237 | ✅ OK | 1 |
+| 3.15.2 free-threaded | 237 | ✅ OK | 1 |
+
+The skipped test is `test_encode_basestring_ascii.TestCEncodeBasestringAscii.test_overflow`, a big-memory test of the stdlib's internal `encode_basestring_ascii` helper that needs 8 GiB (`-M` option of CPython's test runner); it does not involve esjson. The same suite also passed against an installed wheel (`ESJSON_TEST_INSTALLED=1`). CI repeats the run on Linux, macOS and Windows for every version.
+
 You can check the matrix against other libraries yourself with `python bench/compat_matrix.py`.
 
 ## Deliberate differences
