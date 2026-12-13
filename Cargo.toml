@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/esjson-core"]
+members = ["crates/esjson-core", "crates/esjson-capi"]
 exclude = ["fuzz"]
 
 [workspace.package]

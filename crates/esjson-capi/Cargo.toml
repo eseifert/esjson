@@ -1,0 +1,19 @@
+[package]
+name = "esjson-capi"
+description = "C ABI of esjson (libesjson) and the host-object bridge used by the Python ctypes binding"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+name = "esjson"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+esjson-core = { path = "../esjson-core" }
+
+[lints]
+workspace = true

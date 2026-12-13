@@ -3,6 +3,13 @@
 version = 4
 
 [[package]]
+name = "esjson-capi"
+version = "0.1.0"
+dependencies = [
+ "esjson-core",
+]
+
+[[package]]
 name = "esjson-core"
 version = "0.1.0"
 dependencies = [
