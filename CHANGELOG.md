@@ -18,6 +18,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Process-wide cache of decoded keys for documents up to 64 KiB (GIL builds); `set_key_cache()`/`get_key_cache()`.
 - Fast paths that read list, tuple, float, str and int fields directly, using layouts verified at import.
 - `ESJSON_NO_FASTPATH=1` disables the layout fast paths (the C-API functions are used instead).
+- `dumps` encodes non-ASCII strings from their Latin-1/UCS-2/UCS-4 storage, without caching UTF-8 copies in them.
 - Differential tests against the stdlib, C API tests under ASan/UBSan and cargo-fuzz targets.
 - CPython's own `test_json` suite runs against esjson (`tests/cpython/run_test_json.py`) and passes on 3.10–3.15.
 - Reproducible benchmarks (throughput and peak memory) and a drop-in compatibility matrix.

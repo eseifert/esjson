@@ -19,6 +19,7 @@ pub const LAYOUT_FLOAT: u32 = 4;
 pub const LAYOUT_STR: u32 = 8;
 pub const LAYOUT_INT: u32 = 16;
 pub const LAYOUT_INT_TAG: u32 = 32;
+pub const LAYOUT_STR_KINDS: u32 = 64;
 
 /// Verified field offsets (bytes from the object start).
 #[derive(Clone, Copy, Debug, Default)]
@@ -35,6 +36,10 @@ pub struct Layout {
     str_compact_mask: u32,
     int_tag: Ssize,
     int_digit: Ssize,
+    str_compact_data: Ssize,
+    str_kind1_mask: u32,
+    str_kind2_mask: u32,
+    str_kind4_mask: u32,
 }
 
 /// Offsets must be small, positive and aligned for the field they locate.
@@ -57,6 +62,10 @@ impl Layout {
             str_compact_mask: raw.str_compact_mask,
             int_tag: raw.int_tag,
             int_digit: raw.int_digit,
+            str_compact_data: raw.str_compact_data,
+            str_kind1_mask: raw.str_kind1_mask,
+            str_kind2_mask: raw.str_kind2_mask,
+            str_kind4_mask: raw.str_kind4_mask,
         };
         let p = core::mem::size_of::<usize>() as Ssize;
         // Defensive re-validation of what Python sent; drop anything odd.
@@ -77,6 +86,16 @@ impl Layout {
             || raw.unicode_new.is_none()
         {
             l.flags &= !LAYOUT_STR;
+        }
+        let kinds = [l.str_kind1_mask, l.str_kind2_mask, l.str_kind4_mask];
+        if l.flags & LAYOUT_STR == 0
+            || !sane(l.str_compact_data, p)
+            || kinds.iter().any(|k| k.count_ones() != 1)
+            || kinds[0] & kinds[1] != 0
+            || kinds[1] & kinds[2] != 0
+            || kinds[0] & kinds[2] != 0
+        {
+            l.flags &= !LAYOUT_STR_KINDS;
         }
         if !sane(l.int_tag, p) || !sane(l.int_digit, 4) {
             l.flags &= !(LAYOUT_INT | LAYOUT_INT_TAG);
@@ -180,6 +199,57 @@ pub unsafe fn ascii_str<'a>(l: &Layout, o: Obj) -> Option<&'a [u8]> {
     }
     // SAFETY: compact ASCII data of `len` bytes follows the header.
     Some(unsafe { core::slice::from_raw_parts((o as *const u8).offset(l.str_ascii_data), len as usize) })
+}
+
+/// The characters of an exact `str`, if it is compact.
+#[derive(Clone, Copy, Debug)]
+pub enum StrView<'a> {
+    /// Compact ASCII (also valid UTF-8).
+    Ascii(&'a [u8]),
+    /// Latin-1 code units (some above 0x7F).
+    Ucs1(&'a [u8]),
+    /// UCS-2 code units (may include lone surrogates).
+    Ucs2(&'a [u16]),
+    /// UCS-4 code points (may include lone surrogates).
+    Ucs4(&'a [u32]),
+}
+
+/// The characters of an exact compact `str` (`LAYOUT_STR_KINDS`), else None.
+///
+/// # Safety
+/// `o` is an exact str that outlives the returned view.
+#[inline(always)]
+pub unsafe fn str_view<'a>(l: &Layout, o: Obj) -> Option<StrView<'a>> {
+    // SAFETY: verified state offset (u32).
+    let state = unsafe { field::<u32>(o, l.str_state) };
+    if state & l.str_compact_mask != l.str_compact_mask {
+        return None;
+    }
+    // SAFETY: verified length offset.
+    let len = unsafe { field::<Ssize>(o, l.str_length) };
+    if len < 0 {
+        return None;
+    }
+    let len = len as usize;
+    // SAFETY: compact strings store `len` code units of the object's kind
+    // inline after the header (offsets verified at import); the data is
+    // aligned for its unit size (16-byte aligned objects, pointer-aligned
+    // offsets). This covers all arms below.
+    unsafe {
+        if state & l.str_ascii_mask != 0 {
+            return Some(StrView::Ascii(core::slice::from_raw_parts((o as *const u8).offset(l.str_ascii_data), len)));
+        }
+        let data = (o as *const u8).offset(l.str_compact_data);
+        if state & l.str_kind1_mask != 0 {
+            Some(StrView::Ucs1(core::slice::from_raw_parts(data, len)))
+        } else if state & l.str_kind2_mask != 0 {
+            Some(StrView::Ucs2(core::slice::from_raw_parts(data.cast::<u16>(), len)))
+        } else if state & l.str_kind4_mask != 0 {
+            Some(StrView::Ucs4(core::slice::from_raw_parts(data.cast::<u32>(), len)))
+        } else {
+            None
+        }
+    }
 }
 
 /// Data pointer of a new compact ASCII str from `PyUnicode_New(n, 127)`.

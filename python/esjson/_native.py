@@ -21,7 +21,7 @@ from ctypes import c_int, c_size_t, c_ssize_t, c_uint32, c_void_p, py_object
 
 __all__ = ["available", "load_error", "Signal"]
 
-ABI_VERSION = 6
+ABI_VERSION = 7
 FLAG_FREE_THREADED = 1
 FLAG_ADD_NOTES = 2
 FLAG_EMPTY_DICT_SHORTCUT = 4
@@ -140,7 +140,7 @@ _OBJECTS = [
 
 
 _LAYOUT_OFFSETS = ["var_size", "list_items", "tuple_items", "float_value", "str_length", "str_state",
-                   "str_ascii_data", "int_tag", "int_digit"]
+                   "str_ascii_data", "int_tag", "int_digit", "str_compact_data"]
 
 
 class _RawApi(ctypes.Structure):
@@ -150,7 +150,8 @@ class _RawApi(ctypes.Structure):
         + [("err_get_raised", c_void_p), ("err_set_raised", c_void_p), ("list_get_item_ref", c_void_p),
            ("frozendict_type", c_void_p), ("cs_begin", c_void_p), ("cs_end", c_void_p),
            ("unicode_new", c_void_p), ("layout_flags", c_uint32), ("str_ascii_mask", c_uint32),
-           ("str_compact_mask", c_uint32), ("_pad", c_uint32)]
+           ("str_compact_mask", c_uint32), ("str_kind1_mask", c_uint32), ("str_kind2_mask", c_uint32),
+           ("str_kind4_mask", c_uint32)]
         + [(name, c_ssize_t) for name in _LAYOUT_OFFSETS]
         + [(field, c_void_p) for field, _ in _FUNCS]
     )
@@ -207,6 +208,7 @@ LAYOUT_FLOAT = 4     # PyFloatObject: ob_fval
 LAYOUT_STR = 8       # compact ASCII str: length, state bits, inline data
 LAYOUT_INT = 16      # compact int value (one 30-bit digit)
 LAYOUT_INT_TAG = 32  # int uses lv_tag (3.12+) instead of a signed ob_size
+LAYOUT_STR_KINDS = 64  # compact non-ASCII str: kind bits, inline UCS1/UCS2/UCS4 data
 
 
 def _probe_layout(ob_type_offset):
@@ -223,7 +225,7 @@ def _probe_layout(ob_type_offset):
     rd_u32 = lambda addr: ctypes.c_uint32.from_address(addr).value  # noqa: E731
     out = {"flags": 0, "var_size": 0, "list_items": 0, "tuple_items": 0, "float_value": 0, "str_length": 0,
            "str_state": 0, "str_ascii_mask": 0, "str_compact_mask": 0, "str_ascii_data": 0, "int_tag": 0,
-           "int_digit": 0}
+           "int_digit": 0, "str_compact_data": 0, "str_kind1_mask": 0, "str_kind2_mask": 0, "str_kind4_mask": 0}
     size_off = ob_type_offset + P
     out["var_size"] = size_off
 
@@ -290,6 +292,43 @@ def _probe_layout(ob_type_offset):
 
     if check(str_layout):
         out["flags"] |= LAYOUT_STR
+
+    # Non-ASCII compact str: the 3-bit `kind` field (1, 2 or 4 bytes per
+    # character) and the data, which follows PyCompactUnicodeObject
+    # (utf8_length and utf8 after the ASCII header; wstr_length before 3.12).
+    def kinds_layout():
+        if not out["flags"] & LAYOUT_STR:
+            return False
+        latin1 = ["".join(["\u00e9", str(i)]) * (i + 1) for i in range(6)] + ["".join(["\u00ff", "\u0080"])]
+        ucs2 = ["".join(["\u20ac", str(i)]) * (i + 1) for i in range(6)] + ["".join(["\u0100", "\uffff"])]
+        ucs4 = ["".join(["\U0001F600", str(i)]) * (i + 1) for i in range(6)] + ["".join(["\U0010FFFF", "a"])]
+        def st(t):
+            return rd_u32(id(t) + state_off)
+        def only(group, others):
+            m = 0xFFFFFFFF
+            for t in group:
+                m &= st(t)
+            for t in others:
+                m &= ~st(t)
+            return m
+        k1 = only(ascii + latin1, ucs2 + ucs4)
+        k2 = only(ucs2, ascii + latin1 + ucs4)
+        k4 = only(ucs4, ascii + latin1 + ucs2)
+        if any(bin(k).count("1") != 1 for k in (k1, k2, k4)):
+            return False
+        cdata = out["str_ascii_data"] + 2 * P + (P if sys.version_info < (3, 12) else 0)
+        for group, ctype in ((latin1, ctypes.c_uint8), (ucs2, ctypes.c_uint16), (ucs4, ctypes.c_uint32)):
+            for t in group:
+                if st(t) & out["str_ascii_mask"] or (st(t) & out["str_compact_mask"]) != out["str_compact_mask"]:
+                    return False
+                units = (ctype * (len(t) + 1)).from_address(id(t) + cdata)
+                if list(units) != [ord(c) for c in t] + [0]:
+                    return False
+        out.update(str_compact_data=cdata, str_kind1_mask=k1, str_kind2_mask=k2, str_kind4_mask=k4)
+        return True
+
+    if check(kinds_layout):
+        out["flags"] |= LAYOUT_STR_KINDS
 
     # int: one 30-bit digit after lv_tag (3.12+) or after a signed ob_size.
     def int_layout():
@@ -410,6 +449,9 @@ def _load():
         raw.layout_flags = layout["flags"]
         raw.str_ascii_mask = layout["str_ascii_mask"]
         raw.str_compact_mask = layout["str_compact_mask"]
+        raw.str_kind1_mask = layout["str_kind1_mask"]
+        raw.str_kind2_mask = layout["str_kind2_mask"]
+        raw.str_kind4_mask = layout["str_kind4_mask"]
         for name in _LAYOUT_OFFSETS:
             setattr(raw, name, layout[name])
     for field, sym in _FUNCS:

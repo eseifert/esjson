@@ -26,7 +26,7 @@ use esjson_core::{escape, number};
 use super::api::{
     FLAG_ADD_NOTES, FLAG_DICT_ITEMS_SNAPSHOT, FLAG_EMPTY_DICT_SHORTCUT, FLAG_FREE_THREADED, MAX_DEPTH, Obj, Ssize,
 };
-use super::fast::{self, LAYOUT_FLOAT, LAYOUT_INT, LAYOUT_LIST, LAYOUT_STR, LAYOUT_TUPLE};
+use super::fast::{self, LAYOUT_FLOAT, LAYOUT_INT, LAYOUT_LIST, LAYOUT_STR, LAYOUT_STR_KINDS, LAYOUT_TUPLE, StrView};
 use super::{
     Api, PyErrSet, PyRef, PyResult, RaiseCode, arg_i64, call, fast_args, guard, int, raise, str_data, type_of,
 };
@@ -138,6 +138,44 @@ impl<'a> Encoder<'a> {
         Ok(())
     }
 
+    /// Writes an exact `str` from its internal representation when the
+    /// layout is verified (no UTF-8 conversion, nothing cached in the
+    /// object), else through `PyUnicode_AsUTF8AndSize`.
+    #[inline(always)]
+    fn write_exact_str(&mut self, p: Obj) -> PyResult<()> {
+        let l = &self.a.layout;
+        let ascii = self.flag(D_ASCII);
+        if l.has(LAYOUT_STR_KINDS) {
+            // SAFETY: exact str, alive for this call.
+            match unsafe { fast::str_view(l, p) } {
+                Some(StrView::Ascii(b)) => {
+                    escape::write_str(&mut self.out, b, ascii);
+                    return Ok(());
+                }
+                Some(StrView::Ucs1(u)) => {
+                    escape::write_units(&mut self.out, u, ascii);
+                    return Ok(());
+                }
+                Some(StrView::Ucs2(u)) => {
+                    self.surrogates |= escape::write_units(&mut self.out, u, ascii);
+                    return Ok(());
+                }
+                Some(StrView::Ucs4(u)) => {
+                    self.surrogates |= escape::write_units(&mut self.out, u, ascii);
+                    return Ok(());
+                }
+                None => {}
+            }
+        } else if l.has(LAYOUT_STR) {
+            // SAFETY: exact str, alive for this call.
+            if let Some(b) = unsafe { fast::ascii_str(l, p) } {
+                escape::write_str(&mut self.out, b, ascii);
+                return Ok(());
+            }
+        }
+        self.write_str(p)
+    }
+
     /// Writes an `int` (or subclass) like `int.__repr__`.
     fn write_int(&mut self, o: Obj) -> PyResult<()> {
         let a = self.a;
@@ -203,15 +241,7 @@ impl<'a> Encoder<'a> {
         let t = unsafe { type_of(a, p) };
         let l = &a.layout;
         if t == a.str_type {
-            if l.has(LAYOUT_STR) {
-                // SAFETY: exact str, alive for this call.
-                if let Some(bytes) = unsafe { fast::ascii_str(l, p) } {
-                    let ascii = self.flag(D_ASCII);
-                    escape::write_str(&mut self.out, bytes, ascii);
-                    return Ok(true);
-                }
-            }
-            self.write_str(p)?;
+            self.write_exact_str(p)?;
             return Ok(true);
         }
         if t == a.int_type {
@@ -568,15 +598,7 @@ impl<'a> Encoder<'a> {
             } else {
                 self.newline(self.level);
             }
-            let l = &a.layout;
-            // SAFETY: exact str, alive for this call.
-            match if l.has(LAYOUT_STR) { unsafe { fast::ascii_str(l, k) } } else { None } {
-                Some(bytes) => {
-                    let ascii = self.flag(D_ASCII);
-                    escape::write_str(&mut self.out, bytes, ascii);
-                }
-                None => self.write_str(k)?,
-            }
+            self.write_exact_str(k)?;
             self.out.extend_from_slice(self.key_sep);
             return Ok(true);
         }

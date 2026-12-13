@@ -125,6 +125,96 @@ pub fn write_str(out: &mut Vec<u8>, s: &[u8], ascii_only: bool) {
     out.push(b'"');
 }
 
+/// Appends a string given as code units — Latin-1 (`u8`), UCS-2 (`u16`) or
+/// UCS-4 (`u32`), i.e. CPython's internal representations — as a quoted
+/// JSON string, exactly like [`write_str`] on its (WTF-)8 encoding. Returns
+/// true if a lone surrogate was written raw (only without `ascii_only`).
+pub fn write_units<T: Copy + Into<u32>>(out: &mut Vec<u8>, units: &[T], ascii_only: bool) -> bool {
+    if ascii_only {
+        // Output is mostly escapes for non-ASCII text: append as we go.
+        out.reserve(units.len() + 2);
+        out.push(b'"');
+        for &u in units {
+            let c: u32 = u.into();
+            if c < 0x80 {
+                let b = c as u8;
+                if NEEDS_ESCAPE[c as usize] || b == 0x7F {
+                    push_ascii_escape(out, b);
+                } else {
+                    out.push(b);
+                }
+            } else if c >= 0x10000 {
+                let v = c - 0x10000;
+                push_u_escape(out, 0xD800 | (v >> 10));
+                push_u_escape(out, 0xDC00 | (v & 0x3FF));
+            } else {
+                push_u_escape(out, c);
+            }
+        }
+        out.push(b'"');
+        return false;
+    }
+    // UTF-8 output: reserve the worst case (6 bytes per unit for a
+    // control-character escape; +6 slack for the four-byte writes of
+    // put_utf8), write by index, then truncate.
+    let base = out.len();
+    out.resize(base + units.len() * 6 + 6, 0);
+    let buf = &mut out[base..];
+    buf[0] = b'"';
+    let mut j = 1;
+    let mut surrogates = false;
+    for &u in units {
+        let c: u32 = u.into();
+        // One rarely taken branch for characters that need an escape;
+        // everything else goes through the branch-free encoder.
+        if c < 0x80 && NEEDS_ESCAPE[c as usize] {
+            j += put_ascii_escape(buf, j, c as u8);
+        } else {
+            surrogates |= (0xD800..0xE000).contains(&c);
+            j += crate::utf8::put_utf8(buf, j, c);
+        }
+    }
+    buf[j] = b'"';
+    out.truncate(base + j + 1);
+    surrogates
+}
+
+/// Appends the (WTF-)8 encoding of code units (see [`write_units`]); returns
+/// true if a lone surrogate was encoded.
+pub fn encode_units<T: Copy + Into<u32>>(out: &mut Vec<u8>, units: &[T]) -> bool {
+    crate::utf8::encode(out, units)
+}
+
+#[inline(always)]
+fn put_u_escape(buf: &mut [u8], j: usize, cu: u32) -> usize {
+    buf[j..j + 6].copy_from_slice(&[
+        b'\\',
+        b'u',
+        HEX[((cu >> 12) & 0xF) as usize],
+        HEX[((cu >> 8) & 0xF) as usize],
+        HEX[((cu >> 4) & 0xF) as usize],
+        HEX[(cu & 0xF) as usize],
+    ]);
+    6
+}
+
+#[inline(always)]
+fn put_ascii_escape(buf: &mut [u8], j: usize, b: u8) -> usize {
+    let short = match b {
+        b'"' => b'"',
+        b'\\' => b'\\',
+        b'\n' => b'n',
+        b'\r' => b'r',
+        b'\t' => b't',
+        0x08 => b'b',
+        0x0C => b'f',
+        _ => return put_u_escape(buf, j, u32::from(b)),
+    };
+    buf[j] = b'\\';
+    buf[j + 1] = short;
+    2
+}
+
 /// Like [`write_str`], but the output is always valid UTF-8: unpaired
 /// surrogates (possible in WTF-8 input, e.g. DOM strings parsed with lone
 /// surrogates allowed) are written as `\uXXXX` escapes even without
@@ -184,6 +274,43 @@ mod tests {
         write_str_utf8(&mut o, &[b'a', 0xED, 0xA6, 0x9A, 0xC3, 0xA9, 0x01], false);
         assert_eq!(o, "\"a\\ud99a\u{e9}\\u0001\"".as_bytes());
         assert!(core::str::from_utf8(&o).is_ok());
+    }
+
+    #[test]
+    fn units_match_utf8_path() {
+        let samples = ["", "abc", "a\"b\\c\n\u{1}\u{7f}", "\u{e9}\u{ff}x", "\u{20ac}\u{100}", "\u{1F600}\u{10FFFF}z"];
+        for s in samples {
+            for ascii in [false, true] {
+                let mut want = Vec::new();
+                write_str(&mut want, s.as_bytes(), ascii);
+                let u32s: Vec<u32> = s.chars().map(|c| c as u32).collect();
+                let mut got = Vec::new();
+                write_units(&mut got, &u32s, ascii);
+                assert_eq!(got, want, "{s:?} {ascii}");
+                if u32s.iter().all(|&c| c < 0x10000) {
+                    let u16s: Vec<u16> = u32s.iter().map(|&c| c as u16).collect();
+                    let mut got = Vec::new();
+                    write_units(&mut got, &u16s, ascii);
+                    assert_eq!(got, want, "{s:?} {ascii} u16");
+                }
+                if u32s.iter().all(|&c| c < 0x100) {
+                    let u8s: Vec<u8> = u32s.iter().map(|&c| c as u8).collect();
+                    let mut got = Vec::new();
+                    write_units(&mut got, &u8s, ascii);
+                    assert_eq!(got, want, "{s:?} {ascii} u8");
+                }
+            }
+            let mut enc = Vec::new();
+            assert!(!encode_units(&mut enc, &s.chars().map(|c| c as u32).collect::<Vec<_>>()));
+            assert_eq!(enc, s.as_bytes());
+        }
+        // Lone surrogates: escaped with ascii_only, raw WTF-8 otherwise.
+        let mut o = Vec::new();
+        assert!(write_units(&mut o, &[0xD800u16, 0x41], false));
+        assert_eq!(o, b"\"\xED\xA0\x80A\"");
+        let mut o = Vec::new();
+        assert!(!write_units(&mut o, &[0xD800u16, 0x41], true));
+        assert_eq!(o, br#""\ud800A""#);
     }
 
     #[test]

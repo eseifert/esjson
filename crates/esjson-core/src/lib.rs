@@ -23,6 +23,7 @@ pub mod number;
 pub mod parse;
 mod pow5;
 pub mod scan;
+pub mod utf8;
 pub mod writer;
 
 pub use dom::{Document, DomOptions, Kind, Node, NodeId, WriteError, WriteOptions};

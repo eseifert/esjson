@@ -190,7 +190,7 @@ def test_fast_path_layouts_verified_and_switchable():
     from esjson import _native as n
 
     layout = n._probe_layout(n._ob_type_offset())
-    expected = n.LAYOUT_LIST | n.LAYOUT_TUPLE | n.LAYOUT_FLOAT | n.LAYOUT_STR | n.LAYOUT_INT
+    expected = n.LAYOUT_LIST | n.LAYOUT_TUPLE | n.LAYOUT_FLOAT | n.LAYOUT_STR | n.LAYOUT_INT | n.LAYOUT_STR_KINDS
     if sys.version_info >= (3, 12):
         expected |= n.LAYOUT_INT_TAG
     assert layout["flags"] == expected, layout

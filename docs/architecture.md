@@ -77,7 +77,7 @@ Calling a C-API function for every list item, number and string costs more than 
 | list | `ob_size`, `ob_item` | iterating exact lists in `dumps` (GIL builds), filling new lists in `loads` |
 | tuple | `ob_size`, inline items (`ob_hash` precedes them since 3.14) | iterating exact tuples |
 | float | `ob_fval` | encoding exact floats |
-| str | length, the `compact`/`ascii` state bits, inline ASCII data | encoding compact ASCII strings and creating new ones (`PyUnicode_New` + copy) |
+| str | length, the `compact`/`ascii`/`kind` state bits, inline data (ASCII, Latin-1, UCS-2, UCS-4) | encoding strings straight from their storage (no UTF-8 copy is created or cached in the object) and creating new ASCII strings (`PyUnicode_New` + copy) |
 | int | one 30-bit digit after `lv_tag` (3.12+) or the signed `ob_size` (before) | encoding exact ints below 2³⁰ |
 
 Only the layout expected for the running version is checked (no probing beyond object bounds); a fast path whose layout does not verify on every sample stays disabled and the C-API function is used. Reads only happen on objects of a checked exact type; the only write fills a list that was just created and is not yet visible to anyone. On free-threaded builds, lists are still read through `PyList_GetItemRef` (other threads may resize them). `ESJSON_NO_FASTPATH=1` (ignored under `-E`/`-I`) disables all fast paths; CI runs the test-suite both ways.

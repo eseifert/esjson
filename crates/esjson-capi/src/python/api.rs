@@ -22,7 +22,7 @@ pub type Obj = *mut PyObject;
 pub type Ssize = isize;
 
 /// Version of the table layout; bump on any change to [`RawApi`].
-pub const ABI_VERSION: u32 = 6;
+pub const ABI_VERSION: u32 = 7;
 
 /// Flag: free-threaded CPython build (no GIL); containers are snapshotted
 /// before iteration in `dumps`.
@@ -74,7 +74,9 @@ macro_rules! api_table {
             pub layout_flags: u32,
             pub str_ascii_mask: u32,
             pub str_compact_mask: u32,
-            pub _pad: u32,
+            pub str_kind1_mask: u32,
+            pub str_kind2_mask: u32,
+            pub str_kind4_mask: u32,
             pub var_size: Ssize,
             pub list_items: Ssize,
             pub tuple_items: Ssize,
@@ -84,6 +86,7 @@ macro_rules! api_table {
             pub str_ascii_data: Ssize,
             pub int_tag: Ssize,
             pub int_digit: Ssize,
+            pub str_compact_data: Ssize,
             $( pub $field: Option<unsafe extern "C" fn($($arg),*) $(-> $ret)?>, )*
         }
 

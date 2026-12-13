@@ -71,8 +71,8 @@ fn deep_nesting_is_an_error_not_a_crash() {
 
 #[test]
 fn lone_surrogates_serialize_to_valid_utf8() {
-    use esjson_core::dom::WriteOptions;
     use esjson_core::Layout;
+    use esjson_core::dom::WriteOptions;
     // Found by fuzzing: an allowed lone surrogate must not produce invalid
     // UTF-8 when serialized without ensure_ascii.
     let o = DomOptions { allow_lone_surrogates: true, ..DomOptions::default() };
