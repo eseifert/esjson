@@ -19,7 +19,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Changed
 
 - `esjson-core`: `WriteError` has a new variant `OutOfMemory` and is `#[non_exhaustive]` (exhaustive matches must add an arm).
-- `dumps`/`dumpb` are 8–15% faster on typical documents: short keys with both separators at once, faster integers, escape checks and lists.
+- `dumps`/`dumpb` are 3–19% faster on typical documents (benchmark): short keys with both separators at once, faster integers, escape checks and lists.
 
 ## [0.1.0] - 2026-12-13
 
