@@ -30,7 +30,7 @@ const DIGIT_PAIRS: &[u8; 200] = b"\
 8081828384858687888990919293949596979899";
 
 /// Appends the decimal representation of `v`: up to eight digits at a time
-/// (SWAR, see [`eight_digits`]) through fixed-size writes.
+/// (SWAR) through fixed-size writes.
 #[inline]
 pub fn write_u64(out: &mut Vec<u8>, v: u64) {
     if v < 10 {
