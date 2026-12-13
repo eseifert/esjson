@@ -1,0 +1,11 @@
+# Competitors and tooling for bench/run.py. Compile with:
+#   uv pip compile bench/requirements.in --generate-hashes -o bench/requirements.txt
+orjson
+ujson
+msgspec
+simplejson
+python-rapidjson
+pysimdjson
+fastsimdjson
+ssrjson
+yyjson
