@@ -24,37 +24,42 @@ const DIGIT_PAIRS: &[u8; 200] = b"\
 6061626364656667686970717273747576777879\
 8081828384858687888990919293949596979899";
 
-/// Appends the decimal representation of `v`: digit pairs written from the
-/// end into a fixed-size window (no variable-length copy).
+/// Appends the decimal representation of `v`: up to eight digits at a time
+/// (SWAR, see [`eight_digits`]) through fixed-size writes.
 #[inline]
-pub fn write_u64(out: &mut Vec<u8>, mut v: u64) {
+pub fn write_u64(out: &mut Vec<u8>, v: u64) {
     if v < 10 {
         out.push(b'0' + v as u8);
         return;
     }
-    if v < 100 {
-        let r = v as usize * 2;
-        out.extend_from_slice(&[DIGIT_PAIRS[r], DIGIT_PAIRS[r + 1]]);
+    if v < 100_000_000 {
+        write_up_to_eight(out, v as u32);
         return;
     }
-    let n = decimal_len(v);
-    let base = out.len();
-    out.extend_from_slice(&[0u8; 20]);
-    let o = &mut out[base..base + 20];
-    let mut i = n;
-    while v >= 100 {
-        let r = (v % 100) as usize * 2;
-        v /= 100;
-        i -= 2;
-        o[i..i + 2].copy_from_slice(&DIGIT_PAIRS[r..r + 2]);
-    }
-    if v >= 10 {
-        let r = v as usize * 2;
-        o[i - 2..i].copy_from_slice(&DIGIT_PAIRS[r..r + 2]);
+    let (hi, lo) = (v / 100_000_000, (v % 100_000_000) as u32);
+    if hi < 100_000_000 {
+        write_up_to_eight(out, hi as u32);
     } else {
-        o[i - 1] = b'0' + v as u8;
+        // hi < 2^64 / 10^8 < 10^12: at most four leading digits.
+        write_up_to_eight(out, (hi / 100_000_000) as u32);
+        out.extend_from_slice(&eight_digits_ascii((hi % 100_000_000) as u32));
     }
-    out.truncate(base + n);
+    out.extend_from_slice(&eight_digits_ascii(lo));
+}
+
+/// Appends `v < 10^8` without leading zeros ("0" for 0): one 8-byte write
+/// of the digits moved to the front, then a truncation.
+#[inline(always)]
+fn write_up_to_eight(out: &mut Vec<u8>, v: u32) {
+    let digits = eight_digits(v);
+    // Leading zero digits are the low zero bytes (memory order); keep at
+    // least one digit.
+    let zeros = (digits.trailing_zeros() / 8).min(7);
+    // Digit values are below 0x10, so `| 0x30` adds the ASCII offset.
+    let ascii = (digits | 0x3030_3030_3030_3030) >> (8 * zeros);
+    let end = out.len() + 8 - zeros as usize;
+    out.extend_from_slice(&ascii.to_le_bytes());
+    out.truncate(end);
 }
 
 /// Appends `v` formatted like Python's `repr(float)`. Non-finite values are
@@ -167,11 +172,18 @@ fn decimal_len(v: u64) -> usize {
     n + usize::from(v >= POW10_U64[n])
 }
 
-/// The eight decimal digits of `v < 10^8` (with leading zeros) as ASCII:
-/// all digits at once with a few multiplications on a 64-bit word (SWAR)
-/// instead of a chain of divisions.
+/// The eight decimal digits of `v < 10^8` (with leading zeros) as ASCII.
 #[inline(always)]
 fn eight_digits_ascii(v: u32) -> [u8; 8] {
+    eight_digits(v).wrapping_add(0x3030_3030_3030_3030).to_le_bytes()
+}
+
+/// The eight decimal digits of `v < 10^8` (with leading zeros), one digit
+/// value (0-9) per byte, most significant first in memory order (the low
+/// byte): all digits at once with a few multiplications on a 64-bit word
+/// (SWAR) instead of a chain of divisions.
+#[inline(always)]
+fn eight_digits(v: u32) -> u64 {
     // abcdefgh -> lanes (abcd, efgh) of 32 bits.
     // Lane arithmetic: no lane overflows into the next (checked for every
     // input by a test), so the operations are written as wrapping ones.
@@ -184,7 +196,7 @@ fn eight_digits_ascii(v: u32) -> [u8; 8] {
     let tens = (pairs.wrapping_mul(103) >> 10) & 0x000F_000F_000F_000F;
     let ones = pairs.wrapping_sub(tens.wrapping_mul(10));
     // Tens in the low byte of each lane: memory order a b c d e f g h.
-    (tens | (ones << 8)).wrapping_add(0x3030_3030_3030_3030).to_le_bytes()
+    tens | (ones << 8)
 }
 
 /// `floor(e * log10(2))` for the exponents of finite doubles (checked
