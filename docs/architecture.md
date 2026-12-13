@@ -1,33 +1,28 @@
 # Architecture
 
-```
-            Python code:  import esjson as json
-                               │
-┌──────────────────────────────▼───────────────────────────────────────────┐
-│ python/esjson/__init__.py   stdlib-compatible API (loads, dumps, load,   │
-│                             dump, JSONDecoder, JSONEncoder); argument    │
-│                             handling, delegation for custom classes,     │
-│                             JSONDecodeError construction                 │
-│ python/esjson/_native.py    ctypes bootstrap: finds libesjson, collects  │
-│                             the CPython C-API function table, probes the │
-│                             installed stdlib, installs everything        │
-└──────────────┬──────────────────────────────────────▲────────────────────┘
-               │ ctypes (once, at import)              │ builtin functions
-               ▼                                       │ (METH_O / FASTCALL)
-┌──────────────────────────────────────────────────────┴───────────────────┐
-│ libesjson (crates/esjson-capi, Rust, cdylib)                             │
-│   src/lib.rs           public C API (esjson.h): DOM, serializer, writer  │
-│   src/python/          CPython bridge: builds/reads Python objects       │
-│                        through the function table (no libpython link)    │
-└──────────────┬───────────────────────────────────────────────────────────┘
-               │ safe Rust calls
-┌──────────────▼───────────────────────────────────────────────────────────┐
-│ esjson-core (crates/esjson-core, Rust, #![forbid(unsafe_code)])          │
-│   parse.rs   iterative parser, generic over a Sink                       │
-│   number.rs  Eisel–Lemire float parsing, Ryu + Python repr formatting    │
-│   escape.rs  stdlib-identical string escaping   scan.rs  SWAR scanners   │
-│   dom.rs     arena DOM for the C API             writer.rs streaming     │
-└──────────────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart TB
+    nUser["Python code: import esjson as json"]
+    subgraph gPkg ["Python package (python/esjson)"]
+        nInit["<b>__init__.py</b><br/>stdlib-compatible API: loads, dumps, load, dump,<br/>JSONDecoder, JSONEncoder, argument handling,<br/>delegation for custom classes, JSONDecodeError"]
+        nNative["<b>_native.py</b><br/>ctypes bootstrap: finds libesjson, collects the<br/>C-API function table, probes the installed<br/>stdlib and object layouts, installs everything"]
+    end
+    subgraph gLib ["libesjson (crates/esjson-capi, Rust cdylib)"]
+        nCApi["<b>src/lib.rs</b><br/>public C API (esjson.h):<br/>DOM, serializer, writer"]
+        nBridge["<b>src/python/</b><br/>CPython bridge: builds and reads Python objects<br/>through the function table (no libpython link)"]
+    end
+    subgraph gCore ["esjson-core (crates/esjson-core, Rust, forbid unsafe_code)"]
+        nParse["<b>parse.rs</b><br/>iterative parser, generic<br/>over Sink and code unit"]
+        nNumber["<b>number.rs</b><br/>Eisel–Lemire parsing,<br/>Ryu + Python repr"]
+        nEscape["<b>escape.rs</b>, <b>utf8.rs</b><br/>stdlib-identical escaping"]
+        nScan["<b>scan.rs</b><br/>SWAR scanners"]
+        nDom["<b>dom.rs</b>, <b>writer.rs</b><br/>arena DOM, streaming writer"]
+    end
+    nUser --> nInit
+    nNative -- "ctypes, once at import:<br/>C-API function table" --> nBridge
+    nBridge -- "builtin functions<br/>(METH_O / FASTCALL)" --> nInit
+    nCApi -- "safe Rust calls" --> gCore
+    nBridge -- "safe Rust calls" --> gCore
 ```
 
 ## Why ctypes, and how it can still be fast

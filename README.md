@@ -102,10 +102,11 @@ esjson is designed for untrusted input: memory-safe core, iterative parser with 
 
 ## How it works
 
-```
-import esjson ── ctypes (once) ──► libesjson (Rust, cdylib) ──► esjson-core (safe Rust)
-      ▲                                │
-      └── builtin functions ◄──────────┘  (PyCFunction_NewEx: C-extension call speed)
+```mermaid
+flowchart LR
+    nPy["import esjson<br/>(Python package)"] -- "ctypes, once:<br/>C-API function table" --> nLib["libesjson<br/>(Rust cdylib)"]
+    nLib -- "safe Rust calls" --> nCore["esjson-core<br/>(safe Rust)"]
+    nLib -- "native builtin functions<br/>(PyCFunction_NewEx:<br/>C-extension call speed)" --> nPy
 ```
 
 At import, `esjson` hands the library a table of CPython C-API function pointers via ctypes; the library then creates native builtin functions, so calls cost the same as a C extension's. The core parses iteratively and builds Python objects directly; `dumps` reproduces the C encoder's decisions exactly. Details: [docs/architecture.md](docs/architecture.md).
