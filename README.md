@@ -1,6 +1,6 @@
 # esjson — fast, memory-safe JSON for Python
 
-[![CI](https://github.com/eseifert/esjson/actions/workflows/ci.yml/badge.svg)](https://github.com/eseifert/esjson/actions/workflows/ci.yml) [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license) ![Python 3.10–3.15](https://img.shields.io/badge/python-3.10%E2%80%933.15%20%7C%20free--threaded-blue) ![Rust core](https://img.shields.io/badge/core-Rust%2C%20no%20unsafe-orange)
+[![CI](https://github.com/eseifert/esjson/actions/workflows/ci.yml/badge.svg)](https://github.com/eseifert/esjson/actions/workflows/ci.yml) [![PyPI](https://img.shields.io/pypi/v/esjson)](https://pypi.org/project/esjson/) [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license) ![Python 3.10–3.15](https://img.shields.io/badge/python-3.10%E2%80%933.15%20%7C%20free--threaded-blue) ![Rust core](https://img.shields.io/badge/core-Rust%2C%20no%20unsafe-orange)
 
 **esjson is a fast, memory-safe drop-in replacement for Python's standard `json` module**: the same `loads`, `dumps`, `load` and `dump` API with byte-identical output and the same exceptions, powered by a Rust JSON parser and serializer. It is 1.6–9× faster than `json`, runs on CPython 3.10–3.15 including free-threaded builds, and is built for untrusted input — an alternative to orjson, ujson or simplejson when you need full `json` compatibility.
 
@@ -22,9 +22,11 @@ json.dumps(data, indent=2, sort_keys=True, default=str)
 ## Installation
 
 ```sh
-pip install esjson            # once published
+pip install esjson            # wheels: Linux (glibc, musl), macOS, Windows; x86-64 and ARM64
 pip install .                 # from a source checkout (needs a Rust toolchain)
 ```
+
+Other platforms build from the source distribution, which needs Rust 1.85 or newer. The Rust crates are on crates.io: [`esjson-core`](https://crates.io/crates/esjson-core) (parser, serializer and DOM, no `unsafe`) and [`esjson-capi`](https://crates.io/crates/esjson-capi) (the C library).
 
 ## Usage
 

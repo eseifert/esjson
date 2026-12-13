@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-13
+
 ### Added
 
 - `esjson-core`: memory-safe JSON parser and serializer in Rust with `#![forbid(unsafe_code)]` and stdlib-compatible grammar and errors.
@@ -23,3 +25,8 @@ All notable changes to this project are documented here. The format follows [Kee
 - Differential tests against the stdlib, C API tests under ASan/UBSan and cargo-fuzz targets.
 - CPython's own `test_json` suite runs against esjson (`tests/cpython/run_test_json.py`) and passes on 3.10–3.15.
 - Reproducible benchmarks (throughput and peak memory) and a drop-in compatibility matrix.
+- Wheels for Linux (glibc and musl), macOS and Windows on x86-64 and ARM64; other platforms build from the sdist with a Rust toolchain.
+- Rust crates `esjson-core` and `esjson-capi` on crates.io.
+
+[Unreleased]: https://github.com/eseifert/esjson/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/eseifert/esjson/releases/tag/v0.1.0
