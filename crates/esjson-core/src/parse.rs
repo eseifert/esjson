@@ -107,6 +107,14 @@ pub trait Unit: Copy + Eq + Into<u32> + 'static {
     fn extend_bytes(out: &mut Vec<u8>, units: &[Self]) {
         out.extend(units.iter().map(|&u| u.into() as u8));
     }
+    /// Index of the first unit at or after `i` that is not a space.
+    #[inline(always)]
+    fn skip_spaces(units: &[Self], mut i: usize) -> usize {
+        while i < units.len() && units[i].ab() == b' ' {
+            i += 1;
+        }
+        i
+    }
     /// Index of the first `"`, `\` (or, with `stop_on_control`, unit below
     /// 0x20) at or after `i`, else `units.len()`.
     fn string_special(units: &[Self], i: usize, stop_on_control: bool) -> usize;
@@ -133,6 +141,23 @@ impl Unit for u8 {
     #[inline(always)]
     fn extend_bytes(out: &mut Vec<u8>, units: &[u8]) {
         out.extend_from_slice(units);
+    }
+    /// Eight bytes at a time (indentation of pretty-printed documents).
+    #[inline(always)]
+    fn skip_spaces(units: &[u8], mut i: usize) -> usize {
+        while let Some(chunk) = units.get(i..i + 8) {
+            let mut w = [0u8; 8];
+            w.copy_from_slice(chunk);
+            let x = u64::from_le_bytes(w) ^ 0x2020_2020_2020_2020;
+            if x != 0 {
+                return i + (x.trailing_zeros() / 8) as usize;
+            }
+            i += 8;
+        }
+        while i < units.len() && units[i] == b' ' {
+            i += 1;
+        }
+        i
     }
     #[inline(always)]
     fn string_special(units: &[u8], i: usize, stop_on_control: bool) -> usize {
@@ -422,12 +447,24 @@ impl<'a, U: Unit, const UTF8: bool> Parser<'a, U, UTF8> {
 
     #[inline(always)]
     fn skip_ws(&mut self) {
-        while let Some(&u) = self.input.get(self.pos) {
-            if !is_ws(ab(u)) {
+        let input = self.input;
+        let mut i = self.pos;
+        while let Some(&u) = input.get(i) {
+            let b = ab(u);
+            if b == b' ' {
+                i += 1;
+                continue;
+            }
+            if b > b' ' || !is_ws(b) {
                 break;
             }
-            self.pos += 1;
+            i += 1;
+            if b == b'\n' {
+                // Indentation follows.
+                i = U::skip_spaces(input, i);
+            }
         }
+        self.pos = i;
     }
 
     #[inline(always)]
@@ -882,6 +919,24 @@ mod tests {
             bad[(state >> 60) as usize % 8] = (state >> 40) as u8;
             if !bad.iter().all(u8::is_ascii_digit) {
                 assert_eq!(eight_digits(&bad, 0), None);
+            }
+        }
+    }
+
+    #[test]
+    fn skip_spaces_matches_naive() {
+        for len in 0..40 {
+            for first_other in 0..=len {
+                let mut v = vec![b' '; len];
+                if first_other < len {
+                    v[first_other] = b'x';
+                }
+                for start in 0..=len {
+                    let naive = v[start..].iter().position(|&b| b != b' ').map_or(len, |p| p + start);
+                    assert_eq!(<u8 as super::Unit>::skip_spaces(&v, start), naive);
+                    let wide: Vec<u16> = v.iter().map(|&b| b as u16).collect();
+                    assert_eq!(<u16 as super::Unit>::skip_spaces(&wide, start), naive);
+                }
             }
         }
     }
