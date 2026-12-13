@@ -70,7 +70,8 @@ static NEEDS_ESCAPE: [bool; 256] = {
     t
 };
 
-/// The most bytes [`write_str`] appends for `len` input bytes, including
+/// The most bytes [`write_str`] (and [`write_str_utf8`]) appends for `len`
+/// input bytes, including
 /// fixed-size windows it writes before truncating: six per byte (control
 /// characters become `\u00XX`), quotes and the short-string window.
 /// Callers that must not abort on allocation failure reserve this much
@@ -109,11 +110,17 @@ pub fn write_str(out: &mut Vec<u8>, s: &[u8], ascii_only: bool) {
     }
     out.reserve(s.len() + 2);
     out.push(b'"');
+    write_str_body(out, s, ascii_only);
+    out.push(b'"');
+}
+
+/// [`write_str`] without the quotes: at most six bytes per input byte. `s`
+/// must not end inside a multi-byte sequence.
+fn write_str_body(out: &mut Vec<u8>, s: &[u8], ascii_only: bool) {
     let n = s.len();
     let mut i = scan::escape_special(s, 0, ascii_only);
     if i == n {
         out.extend_from_slice(s);
-        out.push(b'"');
         return;
     }
     out.extend_from_slice(&s[..i]);
@@ -152,7 +159,6 @@ pub fn write_str(out: &mut Vec<u8>, s: &[u8], ascii_only: bool) {
             break;
         }
     }
-    out.push(b'"');
 }
 
 /// Item and key separators of one or two bytes each (the stdlib defaults
@@ -233,12 +239,20 @@ fn copy_short(dst: &mut [u8], src: &[u8]) {
 /// JSON string, exactly like [`write_str`] on its (WTF-)8 encoding. Returns
 /// true if a lone surrogate was written raw (only without `ascii_only`).
 pub fn write_units<T: Copy + Into<u32>>(out: &mut Vec<u8>, units: &[T], ascii_only: bool) -> bool {
+    out.push(b'"');
+    let surrogates = write_units_body(out, units, ascii_only);
+    out.push(b'"');
+    surrogates
+}
+
+/// [`write_units`] without the quotes: at most twelve bytes per unit, plus
+/// four bytes of working space.
+fn write_units_body<T: Copy + Into<u32>>(out: &mut Vec<u8>, units: &[T], ascii_only: bool) -> bool {
     if ascii_only {
         // Output is mostly escapes for non-ASCII text. Escape 16 units at a
         // time into a local buffer (12 bytes per unit at most: a surrogate
         // pair) and append each chunk at once.
-        out.reserve(units.len() + 2);
-        out.push(b'"');
+        out.reserve(units.len());
         let mut chunk = [0u8; 16 * 12];
         for part in units.chunks(16) {
             let mut j = 0;
@@ -262,17 +276,15 @@ pub fn write_units<T: Copy + Into<u32>>(out: &mut Vec<u8>, units: &[T], ascii_on
             }
             out.extend_from_slice(&chunk[..j]);
         }
-        out.push(b'"');
         return false;
     }
     // UTF-8 output: reserve the worst case (6 bytes per unit for a
-    // control-character escape; +6 slack for the four-byte writes of
+    // control-character escape; +4 slack for the four-byte writes of
     // put_utf8), write by index, then truncate.
     let base = out.len();
-    out.resize(base + units.len() * 6 + 6, 0);
+    out.resize(base + units.len() * 6 + 4, 0);
     let buf = &mut out[base..];
-    buf[0] = b'"';
-    let mut j = 1;
+    let mut j = 0;
     let mut surrogates = false;
     for &u in units {
         let c: u32 = u.into();
@@ -285,8 +297,7 @@ pub fn write_units<T: Copy + Into<u32>>(out: &mut Vec<u8>, units: &[T], ascii_on
             j += crate::utf8::put_utf8(buf, j, c);
         }
     }
-    buf[j] = b'"';
-    out.truncate(base + j + 1);
+    out.truncate(base + j);
     surrogates
 }
 
@@ -337,6 +348,13 @@ pub fn write_str_utf8(out: &mut Vec<u8>, s: &[u8], ascii_only: bool) {
     }
     out.reserve(s.len() + 2);
     out.push(b'"');
+    write_wtf8_body(out, s);
+    out.push(b'"');
+}
+
+/// The body of [`write_str_utf8`] for text that is not valid UTF-8: at most
+/// six bytes per input byte. `s` must not end inside a sequence.
+fn write_wtf8_body(out: &mut Vec<u8>, s: &[u8]) {
     let mut i = 0;
     while i < s.len() {
         let b = s[i];
@@ -357,7 +375,111 @@ pub fn write_str_utf8(out: &mut Vec<u8>, s: &[u8], ascii_only: bool) {
         }
         i += len;
     }
+}
+
+/// Strings longer than this are written piece by piece by the `try_`
+/// writers. Fuzzing and Miri builds use small pieces, so that short inputs
+/// cross piece boundaries.
+pub const PIECE: usize = if cfg!(fuzzing) || cfg!(miri) { 64 } else { 16 * 1024 };
+
+/// Pieces of at least `PIECE` bytes (except the last) that end at
+/// character boundaries: a piece never ends before a continuation byte.
+fn pieces(s: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut start = 0;
+    core::iter::from_fn(move || {
+        if start >= s.len() {
+            return None;
+        }
+        let mut end = (start + PIECE).min(s.len());
+        while end < s.len() && s[end] & 0xC0 == 0x80 {
+            end += 1;
+        }
+        let piece = &s[start..end];
+        start = end;
+        Some(piece)
+    })
+}
+
+/// [`write_str`] for callers that must not grow the output infallibly:
+/// `room(out, n)` makes room for `n` more bytes (e.g. with `try_reserve`)
+/// before anything is written, for a long string piece by piece, so no
+/// more than [`max_str_len`]`(PIECE)` bytes are reserved beyond what is
+/// written. On an error, part of a long string may have been written.
+#[inline]
+pub fn try_write_str<E>(
+    out: &mut Vec<u8>,
+    s: &[u8],
+    ascii_only: bool,
+    mut room: impl FnMut(&mut Vec<u8>, usize) -> Result<(), E>,
+) -> Result<(), E> {
+    if s.len() <= PIECE {
+        room(out, max_str_len(s.len()))?;
+        write_str(out, s, ascii_only);
+        return Ok(());
+    }
+    try_write_long(out, s, room, |out, piece| write_str_body(out, piece, ascii_only))
+}
+
+/// [`write_units`] with room made like [`try_write_str`]; returns whether
+/// a lone surrogate was written raw.
+#[inline]
+pub fn try_write_units<T: Copy + Into<u32>, E>(
+    out: &mut Vec<u8>,
+    units: &[T],
+    ascii_only: bool,
+    mut room: impl FnMut(&mut Vec<u8>, usize) -> Result<(), E>,
+) -> Result<bool, E> {
+    if units.len() <= PIECE {
+        room(out, max_units_len(units.len()))?;
+        return Ok(write_units(out, units, ascii_only));
+    }
+    let mut surrogates = false;
+    room(out, 1)?;
     out.push(b'"');
+    for piece in units.chunks(PIECE) {
+        room(out, max_units_len(piece.len()))?;
+        surrogates |= write_units_body(out, piece, ascii_only);
+    }
+    room(out, 1)?;
+    out.push(b'"');
+    Ok(surrogates)
+}
+
+/// [`write_str_utf8`] with room made like [`try_write_str`].
+pub fn try_write_str_utf8<E>(
+    out: &mut Vec<u8>,
+    s: &[u8],
+    ascii_only: bool,
+    mut room: impl FnMut(&mut Vec<u8>, usize) -> Result<(), E>,
+) -> Result<(), E> {
+    if ascii_only || core::str::from_utf8(s).is_ok() {
+        return try_write_str(out, s, ascii_only, room);
+    }
+    if s.len() <= PIECE {
+        room(out, max_str_len(s.len()))?;
+        write_str_utf8(out, s, ascii_only);
+        return Ok(());
+    }
+    try_write_long(out, s, room, write_wtf8_body)
+}
+
+/// A long string as quotes around pieces, each written by `body` (at most
+/// six bytes per input byte) after making room for it.
+fn try_write_long<E>(
+    out: &mut Vec<u8>,
+    s: &[u8],
+    mut room: impl FnMut(&mut Vec<u8>, usize) -> Result<(), E>,
+    body: impl Fn(&mut Vec<u8>, &[u8]),
+) -> Result<(), E> {
+    room(out, 1)?;
+    out.push(b'"');
+    for piece in pieces(s) {
+        room(out, piece.len().saturating_mul(6))?;
+        body(out, piece);
+    }
+    room(out, 1)?;
+    out.push(b'"');
+    Ok(())
 }
 
 #[cfg(test)]
@@ -436,11 +558,19 @@ mod tests {
             &"\u{20ac}".repeat(50),
             &"\u{1}\u{1F600}".repeat(30),
         ];
+        // WTF-8 with lone surrogates and malformed bytes (write_str_utf8
+        // escapes them).
+        for s in [&[0xED, 0xA0, 0x80, 0x61][..], &[0xFF; 40], &[0xED, 0xBF, 0xBF].repeat(20)] {
+            for ascii in [true, false] {
+                within(max_str_len(s.len()), |o| write_str_utf8(o, s, ascii));
+            }
+        }
         for s in samples {
             let units: Vec<u32> = s.chars().map(|c| c as u32).collect();
             let wide: Vec<u16> = s.encode_utf16().collect();
             for ascii in [true, false] {
                 within(max_str_len(s.len()), |o| write_str(o, s.as_bytes(), ascii));
+                within(max_str_len(s.len()), |o| write_str_utf8(o, s.as_bytes(), ascii));
                 within(max_units_len(units.len()), |o| {
                     write_units(o, &units, ascii);
                 });
@@ -460,6 +590,85 @@ mod tests {
                 });
             }
         }
+    }
+
+    /// A room function that reserves exactly what is asked for and checks
+    /// that the previous write stayed within its reservation (the capacity
+    /// did not change) and that no single request is much larger than a
+    /// piece needs.
+    fn checked_room() -> impl FnMut(&mut Vec<u8>, usize) -> Result<(), ()> {
+        let mut cap = None;
+        move |out: &mut Vec<u8>, n: usize| {
+            if let Some(c) = cap {
+                assert_eq!(out.capacity(), c, "a write grew the buffer beyond its room");
+            }
+            assert!(n <= max_units_len(PIECE + 3), "asked for {n} bytes at once");
+            let spare = out.capacity() - out.len();
+            if spare < n {
+                out.reserve_exact(n);
+            }
+            cap = Some(out.capacity());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn try_writers_match_and_stay_within_their_room() {
+        // About three pieces each (Miri uses small pieces).
+        let n = |unit: usize| 3 * PIECE / unit;
+        let long: [Vec<u8>; 6] = [
+            b"plain ascii text ".repeat(n(17)),
+            "esc\"\\\n\u{1}\u{7f}".repeat(n(8)).into_bytes(),
+            "\u{4e2d}\u{6587}\u{6587}".repeat(n(9)).into_bytes(),
+            "a\u{1F600}".repeat(n(5)).into_bytes(),
+            [&b"x"[..], &[0xED, 0xA0, 0x80], &[0xFF], "\u{e9}".as_bytes()].concat().repeat(n(7)),
+            b"short".to_vec(),
+        ];
+        for s in &long {
+            for ascii in [true, false] {
+                let mut want = b"[".to_vec();
+                write_str_utf8(&mut want, s, ascii);
+                let mut got = b"[".to_vec();
+                try_write_str_utf8(&mut got, s, ascii, checked_room()).unwrap();
+                assert_eq!(got, want);
+                if core::str::from_utf8(s).is_ok() {
+                    let mut want = b"[".to_vec();
+                    write_str(&mut want, s, ascii);
+                    let mut got = b"[".to_vec();
+                    try_write_str(&mut got, s, ascii, checked_room()).unwrap();
+                    assert_eq!(got, want);
+                    let text = core::str::from_utf8(s).unwrap();
+                    let units: Vec<u32> = text.chars().map(|c| c as u32).collect();
+                    let wide: Vec<u16> = text.encode_utf16().collect();
+                    let mut want = Vec::new();
+                    let ws = write_units(&mut want, &units, ascii);
+                    let mut got = Vec::new();
+                    assert_eq!(try_write_units(&mut got, &units, ascii, checked_room()), Ok(ws));
+                    assert_eq!(got, want);
+                    let mut want = Vec::new();
+                    let ws = write_units(&mut want, &wide, ascii);
+                    let mut got = Vec::new();
+                    assert_eq!(try_write_units(&mut got, &wide, ascii, checked_room()), Ok(ws));
+                    assert_eq!(got, want);
+                }
+            }
+        }
+        // A failing room function stops the write.
+        let mut out = Vec::new();
+        assert_eq!(try_write_str(&mut out, &long[0], true, |_, _| Err(())), Err(()));
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn pieces_end_at_character_boundaries() {
+        let s = "\u{1F600}\u{e9}a".repeat(PIECE);
+        let mut total = 0;
+        for piece in pieces(s.as_bytes()) {
+            assert!(core::str::from_utf8(piece).is_ok());
+            assert!(piece.len() <= PIECE + 3);
+            total += piece.len();
+        }
+        assert_eq!(total, s.len());
     }
 
     #[test]

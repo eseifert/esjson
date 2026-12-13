@@ -33,10 +33,43 @@ impl<'a> Layout<'a> {
         }
     }
 
+    /// The number of bytes [`Self::newline`] writes for `level`
+    /// (saturating).
+    pub fn newline_len(&self, level: usize) -> usize {
+        self.indent.map_or(0, |ind| ind.len().saturating_mul(level).saturating_add(1))
+    }
+
+    /// The number of bytes [`Self::item_separator`] writes for `level`
+    /// (saturating).
+    pub fn item_separator_len(&self, level: usize) -> usize {
+        self.item_sep.len().saturating_add(self.newline_len(level))
+    }
+
     /// Writes the separator between two items of a container at `level`.
     #[inline]
     pub fn item_separator(&self, out: &mut Vec<u8>, level: usize) {
         out.extend_from_slice(self.item_sep);
         self.newline(out, level);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lengths_match_writes() {
+        for layout in
+            [Layout::default(), Layout::COMPACT, Layout { indent: Some(b"\t\t"), item_sep: b" , ", key_sep: b": " }]
+        {
+            for level in 0..5 {
+                let mut out = Vec::new();
+                layout.newline(&mut out, level);
+                assert_eq!(out.len(), layout.newline_len(level));
+                out.clear();
+                layout.item_separator(&mut out, level);
+                assert_eq!(out.len(), layout.item_separator_len(level));
+            }
+        }
     }
 }

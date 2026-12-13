@@ -11,6 +11,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Added
 
 - C API: status `ESJSON_E_OUT_OF_MEMORY` (18) when a buffer of the parser or document cannot grow.
+- `esjson-core`: `try_write_str`, `try_write_units` and `try_write_str_utf8` make room fallibly, long strings piece by piece.
 
 ### Changed
 

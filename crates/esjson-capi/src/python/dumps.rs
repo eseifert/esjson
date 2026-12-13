@@ -102,6 +102,16 @@ struct Encoder<'a> {
     level: usize,
 }
 
+/// The room function for the core's `try_` string writers: makes room for
+/// `n` more bytes, fallibly (piece by piece for long strings, so a long
+/// string never reserves much more than it needs).
+#[inline(always)]
+fn room_in(a: &Api) -> impl FnMut(&mut Vec<u8>, usize) -> PyResult<()> + '_ {
+    move |out: &mut Vec<u8>, n: usize| {
+        if out.spare_capacity_mut().len() >= n { Ok(()) } else { out.try_reserve(n).map_err(|_| no_memory(a)) }
+    }
+}
+
 impl<'a> Encoder<'a> {
     #[inline(always)]
     fn flag(&self, f: u32) -> bool {
@@ -179,9 +189,7 @@ impl<'a> Encoder<'a> {
         if d.surrogates && !ascii {
             self.surrogates = true;
         }
-        self.room(escape::max_str_len(d.bytes().len()))?;
-        escape::write_str(&mut self.out, d.bytes(), ascii);
-        Ok(())
+        escape::try_write_str(&mut self.out, d.bytes(), ascii, room_in(self.a))
     }
 
     /// Writes an exact `str` from its internal representation when the
@@ -195,23 +203,18 @@ impl<'a> Encoder<'a> {
             // SAFETY: exact str, alive for this call.
             match unsafe { fast::str_view(l, p) } {
                 Some(StrView::Ascii(b)) => {
-                    self.room(escape::max_str_len(b.len()))?;
-                    escape::write_str(&mut self.out, b, ascii);
-                    return Ok(());
+                    return escape::try_write_str(&mut self.out, b, ascii, room_in(self.a));
                 }
                 Some(StrView::Ucs1(u)) => {
-                    self.room(escape::max_units_len(u.len()))?;
-                    escape::write_units(&mut self.out, u, ascii);
+                    escape::try_write_units(&mut self.out, u, ascii, room_in(self.a))?;
                     return Ok(());
                 }
                 Some(StrView::Ucs2(u)) => {
-                    self.room(escape::max_units_len(u.len()))?;
-                    self.surrogates |= escape::write_units(&mut self.out, u, ascii);
+                    self.surrogates |= escape::try_write_units(&mut self.out, u, ascii, room_in(self.a))?;
                     return Ok(());
                 }
                 Some(StrView::Ucs4(u)) => {
-                    self.room(escape::max_units_len(u.len()))?;
-                    self.surrogates |= escape::write_units(&mut self.out, u, ascii);
+                    self.surrogates |= escape::try_write_units(&mut self.out, u, ascii, room_in(self.a))?;
                     return Ok(());
                 }
                 None => {}
@@ -219,9 +222,7 @@ impl<'a> Encoder<'a> {
         } else if l.has(LAYOUT_STR) {
             // SAFETY: exact str, alive for this call.
             if let Some(b) = unsafe { fast::ascii_str(l, p) } {
-                self.room(escape::max_str_len(b.len()))?;
-                escape::write_str(&mut self.out, b, ascii);
-                return Ok(());
+                return escape::try_write_str(&mut self.out, b, ascii, room_in(self.a));
             }
         }
         self.write_str(p)
