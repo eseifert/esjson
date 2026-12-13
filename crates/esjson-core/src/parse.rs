@@ -68,14 +68,145 @@ impl Constant {
     }
 }
 
+/// A string handed to the [`Sink`], in the representation of the input.
+#[derive(Clone, Copy, Debug)]
+pub enum Str<'a> {
+    /// UTF-8 bytes (from UTF-8 input). With `wtf8`, they may contain UTF-8
+    /// encoded surrogate code points (from `\uD800` style escapes, or from
+    /// WTF-8 input).
+    Utf8 {
+        /// The bytes.
+        bytes: &'a [u8],
+        /// Possibly contains encoded surrogates.
+        wtf8: bool,
+    },
+    /// Latin-1 code units (each one character U+0000..U+00FF).
+    Latin1(&'a [u8]),
+    /// UCS-2 code units (may contain lone surrogates).
+    Ucs2(&'a [u16]),
+    /// UCS-4 code points (may contain lone surrogates).
+    Ucs4(&'a [u32]),
+}
+
+/// A code unit of the parser's input: a byte (UTF-8 or Latin-1), a UCS-2
+/// unit or a UCS-4 code point. The grammar only consists of ASCII, so the
+/// parser works the same way on all of them; positions are counted in
+/// units (bytes for UTF-8, characters otherwise).
+pub trait Unit: Copy + Eq + Into<u32> + 'static {
+    /// The unit as an ASCII byte; for wider units, every non-ASCII unit
+    /// becomes 0x80, which matches no token of the grammar (bytes need no
+    /// mapping: those above 0x7F match nothing either).
+    fn ab(self) -> u8;
+    /// `units` equals the ASCII text `lit`.
+    #[inline(always)]
+    fn eq_ascii(units: &[Self], lit: &[u8]) -> bool {
+        units.len() == lit.len() && units.iter().zip(lit).all(|(&u, &b)| u.into() == u32::from(b))
+    }
+    /// Appends `units` (bytes of UTF-8 input) to `out`.
+    #[inline(always)]
+    fn extend_bytes(out: &mut Vec<u8>, units: &[Self]) {
+        out.extend(units.iter().map(|&u| u.into() as u8));
+    }
+    /// Index of the first `"`, `\` (or, with `stop_on_control`, unit below
+    /// 0x20) at or after `i`, else `units.len()`.
+    fn string_special(units: &[Self], i: usize, stop_on_control: bool) -> usize;
+    /// A raw (unescaped) slice of the input as a [`Str`].
+    fn as_str(units: &[Self], utf8: bool, wtf8: bool) -> Str<'_>;
+    /// The ASCII text of `units` (all ASCII, e.g. a number literal).
+    fn ascii<'s>(units: &'s [Self], buf: &'s mut Vec<u8>) -> &'s [u8];
+    /// The value of eight ASCII digits at `units[i..]`, if they are digits.
+    #[inline(always)]
+    fn eight_digits(_units: &[Self], _i: usize) -> Option<u64> {
+        None
+    }
+}
+
+impl Unit for u8 {
+    #[inline(always)]
+    fn ab(self) -> u8 {
+        self
+    }
+    #[inline(always)]
+    fn eq_ascii(units: &[u8], lit: &[u8]) -> bool {
+        units == lit
+    }
+    #[inline(always)]
+    fn extend_bytes(out: &mut Vec<u8>, units: &[u8]) {
+        out.extend_from_slice(units);
+    }
+    #[inline(always)]
+    fn string_special(units: &[u8], i: usize, stop_on_control: bool) -> usize {
+        scan::string_special(units, i, stop_on_control)
+    }
+    #[inline(always)]
+    fn as_str(units: &[u8], utf8: bool, wtf8: bool) -> Str<'_> {
+        if utf8 { Str::Utf8 { bytes: units, wtf8 } } else { Str::Latin1(units) }
+    }
+    #[inline(always)]
+    fn ascii<'s>(units: &'s [u8], _buf: &'s mut Vec<u8>) -> &'s [u8] {
+        units
+    }
+    #[inline(always)]
+    fn eight_digits(units: &[u8], i: usize) -> Option<u64> {
+        eight_digits(units, i)
+    }
+}
+
+impl Unit for u16 {
+    #[inline(always)]
+    fn ab(self) -> u8 {
+        if self < 0x80 { self as u8 } else { 0x80 }
+    }
+    #[inline(always)]
+    fn string_special(units: &[u16], i: usize, stop_on_control: bool) -> usize {
+        scan::string_special_u16(units, i, stop_on_control)
+    }
+    #[inline(always)]
+    fn as_str(units: &[u16], _utf8: bool, _wtf8: bool) -> Str<'_> {
+        Str::Ucs2(units)
+    }
+    #[inline(always)]
+    fn ascii<'s>(units: &'s [u16], buf: &'s mut Vec<u8>) -> &'s [u8] {
+        buf.clear();
+        buf.extend(units.iter().map(|&u| u as u8));
+        buf
+    }
+}
+
+impl Unit for u32 {
+    #[inline(always)]
+    fn ab(self) -> u8 {
+        if self < 0x80 { self as u8 } else { 0x80 }
+    }
+    #[inline(always)]
+    fn string_special(units: &[u32], i: usize, stop_on_control: bool) -> usize {
+        scan::string_special_u32(units, i, stop_on_control)
+    }
+    #[inline(always)]
+    fn as_str(units: &[u32], _utf8: bool, _wtf8: bool) -> Str<'_> {
+        Str::Ucs4(units)
+    }
+    #[inline(always)]
+    fn ascii<'s>(units: &'s [u32], buf: &'s mut Vec<u8>) -> &'s [u8] {
+        buf.clear();
+        buf.extend(units.iter().map(|&u| u as u8));
+        buf
+    }
+}
+
+#[inline(always)]
+fn ab<U: Unit>(u: U) -> u8 {
+    u.ab()
+}
+
 /// Receives the values found by the parser and builds the host
 /// representation. Containers are built incrementally: `begin_*`, then one
 /// `*_push`/`object_insert` per member, then `end_*`.
 ///
-/// Strings are passed as bytes. They are valid UTF-8 if the input was
-/// (the parser only splits at ASCII delimiters), except when `wtf8` is true:
-/// then they may contain UTF-8 encoded surrogate code points (from `\uD800`
-/// style escapes, or from WTF-8 input).
+/// Strings arrive as [`Str`] in the representation of the input: UTF-8
+/// bytes (valid UTF-8 if the input was, except when `wtf8` is set) or
+/// Latin-1/UCS-2/UCS-4 code units; escaped strings from code-unit input
+/// arrive as UCS-4.
 pub trait Sink {
     /// A finished value.
     type Value;
@@ -101,9 +232,9 @@ pub trait Sink {
     /// `NaN`, `Infinity`, `-Infinity`.
     fn constant(&mut self, c: Constant) -> Result<Self::Value, Self::Error>;
     /// A string value. `pos` is the offset of its opening quote.
-    fn string(&mut self, s: &[u8], wtf8: bool, pos: usize) -> Result<Self::Value, Self::Error>;
+    fn string(&mut self, s: Str<'_>, pos: usize) -> Result<Self::Value, Self::Error>;
     /// An object key. `pos` is the offset of its opening quote.
-    fn key(&mut self, s: &[u8], wtf8: bool, pos: usize) -> Result<Self::Key, Self::Error>;
+    fn key(&mut self, s: Str<'_>, pos: usize) -> Result<Self::Key, Self::Error>;
     /// `[`
     fn begin_array(&mut self) -> Result<Self::Array, Self::Error>;
     /// An array element.
@@ -123,14 +254,31 @@ enum Frame<S: Sink> {
     Object(S::Object, Option<S::Key>),
 }
 
-/// Parses a complete document: optional whitespace, one value, optional
-/// whitespace, end of input.
+/// Parses a complete UTF-8 document: optional whitespace, one value,
+/// optional whitespace, end of input. Offsets are byte offsets.
 pub fn parse<S: Sink>(input: &[u8], opts: &ParseOptions, sink: &mut S) -> Result<S::Value, Error<S::Error>> {
-    let mut p = Parser::new(input, opts);
+    parse_document(Parser::<u8, true>::new(input, opts), sink)
+}
+
+/// Parses a complete document given as code units — Latin-1 (`u8`), UCS-2
+/// (`u16`) or UCS-4 (`u32`), i.e. a Python `str` in its own representation —
+/// without converting it to UTF-8. Offsets are character indices.
+pub fn parse_units<U: Unit, S: Sink>(
+    input: &[U],
+    opts: &ParseOptions,
+    sink: &mut S,
+) -> Result<S::Value, Error<S::Error>> {
+    parse_document(Parser::<U, false>::new(input, opts), sink)
+}
+
+fn parse_document<U: Unit, S: Sink, const UTF8: bool>(
+    mut p: Parser<'_, U, UTF8>,
+    sink: &mut S,
+) -> Result<S::Value, Error<S::Error>> {
     p.skip_ws();
     let v = p.value(sink)?;
     p.skip_ws();
-    if p.pos != input.len() {
+    if p.pos != p.input.len() {
         return Err(Error::Parse(ParseError::new(ErrorCode::ExtraData, p.pos)));
     }
     Ok(v)
@@ -145,7 +293,21 @@ pub fn parse_prefix<S: Sink>(
     opts: &ParseOptions,
     sink: &mut S,
 ) -> Result<(S::Value, usize), Error<S::Error>> {
-    let mut p = Parser::new(input, opts);
+    let mut p = Parser::<u8, true>::new(input, opts);
+    p.pos = start.min(input.len());
+    let v = p.value(sink)?;
+    Ok((v, p.pos))
+}
+
+/// [`parse_prefix`] for code-unit input (see [`parse_units`]); offsets are
+/// character indices.
+pub fn parse_units_prefix<U: Unit, S: Sink>(
+    input: &[U],
+    start: usize,
+    opts: &ParseOptions,
+    sink: &mut S,
+) -> Result<(S::Value, usize), Error<S::Error>> {
+    let mut p = Parser::<U, false>::new(input, opts);
     p.pos = start.min(input.len());
     let v = p.value(sink)?;
     Ok((v, p.pos))
@@ -167,11 +329,18 @@ enum StrLoc {
     Scratch,
 }
 
-struct Parser<'a> {
-    input: &'a [u8],
+/// `UTF8`: the input is UTF-8 bytes; otherwise code units (Latin-1, UCS-2
+/// or UCS-4), whose unescaped strings are collected as UCS-4.
+struct Parser<'a, U: Unit, const UTF8: bool> {
+    input: &'a [U],
     pos: usize,
     opts: ParseOptions,
+    /// Unescaped strings of UTF-8 input.
     scratch: Vec<u8>,
+    /// Unescaped strings of code-unit input.
+    scratch_cp: Vec<u32>,
+    /// ASCII copy of a number literal of non-byte input.
+    num: Vec<u8>,
 }
 
 #[inline(always)]
@@ -202,9 +371,10 @@ fn eight_digits(b: &[u8], i: usize) -> Option<u64> {
 }
 
 #[inline(always)]
-fn hex4(b: &[u8]) -> Option<u32> {
+fn hex4<U: Unit>(b: &[U]) -> Option<u32> {
     let mut v = 0u32;
-    for &c in b.get(..4)? {
+    for &u in b.get(..4)? {
+        let c = ab(u);
         let d = match c {
             b'0'..=b'9' => c - b'0',
             b'a'..=b'f' => c - b'a' + 10,
@@ -235,20 +405,25 @@ fn push_code_point(out: &mut Vec<u8>, cp: u32) {
     }
 }
 
-impl<'a> Parser<'a> {
-    fn new(input: &'a [u8], opts: &ParseOptions) -> Self {
-        Parser { input, pos: 0, opts: *opts, scratch: Vec::new() }
+impl<'a, U: Unit, const UTF8: bool> Parser<'a, U, UTF8> {
+    fn new(input: &'a [U], opts: &ParseOptions) -> Self {
+        Parser { input, pos: 0, opts: *opts, scratch: Vec::new(), scratch_cp: Vec::new(), num: Vec::new() }
     }
 
     #[inline(always)]
     fn peek(&self) -> Option<u8> {
-        self.input.get(self.pos).copied()
+        self.input.get(self.pos).map(|&u| ab(u))
+    }
+
+    #[inline(always)]
+    fn at(&self, i: usize) -> u8 {
+        ab(self.input[i])
     }
 
     #[inline(always)]
     fn skip_ws(&mut self) {
-        while let Some(&b) = self.input.get(self.pos) {
-            if !is_ws(b) {
+        while let Some(&u) = self.input.get(self.pos) {
+            if !is_ws(ab(u)) {
                 break;
             }
             self.pos += 1;
@@ -262,7 +437,30 @@ impl<'a> Parser<'a> {
 
     #[inline(always)]
     fn literal(&self, lit: &[u8]) -> bool {
-        self.input.get(self.pos..self.pos + lit.len()) == Some(lit)
+        match self.input.get(self.pos..self.pos + lit.len()) {
+            Some(units) => U::eq_ascii(units, lit),
+            None => false,
+        }
+    }
+
+    /// The string at `loc` as handed to the sink.
+    #[inline(always)]
+    fn str_at(&self, loc: StrLoc, wtf8: bool) -> Str<'_> {
+        match loc {
+            StrLoc::Input(a, b) => U::as_str(&self.input[a..b], UTF8, wtf8),
+            StrLoc::Scratch if UTF8 => Str::Utf8 { bytes: &self.scratch, wtf8 },
+            StrLoc::Scratch => Str::Ucs4(&self.scratch_cp),
+        }
+    }
+
+    /// Appends units `a..b` of the input to the scratch buffer.
+    #[inline]
+    fn push_chunk(&mut self, a: usize, b: usize) {
+        if UTF8 {
+            U::extend_bytes(&mut self.scratch, &self.input[a..b]);
+        } else {
+            self.scratch_cp.extend(self.input[a..b].iter().map(|&u| u.into()));
+        }
     }
 
     /// Parses a string whose opening quote is at `self.pos`.
@@ -273,22 +471,23 @@ impl<'a> Parser<'a> {
         let begin = self.pos;
         let strict = self.opts.strict_strings;
         let start = begin + 1;
-        let mut j = scan::string_special(input, start, strict);
-        if j < n && input[j] == b'"' {
+        let mut j = U::string_special(input, start, strict);
+        if j < n && ab(input[j]) == b'"' {
             self.pos = j + 1;
             return Ok((StrLoc::Input(start, j), self.opts.input_is_wtf8));
         }
         // Slow path: escapes (or an error).
         self.scratch.clear();
+        self.scratch_cp.clear();
         let mut wtf8 = self.opts.input_is_wtf8;
         let mut chunk = start;
         loop {
             if j >= n {
                 return Err(Self::err(ErrorCode::UnterminatedString, begin));
             }
-            let c = input[j];
+            let c = ab(input[j]);
             if c == b'"' {
-                self.scratch.extend_from_slice(&input[chunk..j]);
+                self.push_chunk(chunk, j);
                 self.pos = j + 1;
                 return Ok((StrLoc::Scratch, wtf8));
             }
@@ -296,12 +495,12 @@ impl<'a> Parser<'a> {
                 // Only reachable for control characters in strict mode.
                 return Err(Self::err(ErrorCode::InvalidControlChar, j));
             }
-            self.scratch.extend_from_slice(&input[chunk..j]);
+            self.push_chunk(chunk, j);
             j += 1;
             if j >= n {
                 return Err(Self::err(ErrorCode::UnterminatedString, begin));
             }
-            let e = input[j];
+            let e = ab(input[j]);
             j += 1;
             let simple = match e {
                 b'"' => b'"',
@@ -315,8 +514,8 @@ impl<'a> Parser<'a> {
                 b'u' => 0,
                 _ => return Err(Self::err(ErrorCode::InvalidEscape, j - 2)),
             };
-            if e != b'u' {
-                self.scratch.push(simple);
+            let cp = if e != b'u' {
+                u32::from(simple)
             } else {
                 let u_pos = j - 1;
                 if j + 4 > n {
@@ -324,7 +523,7 @@ impl<'a> Parser<'a> {
                 }
                 let mut cp = hex4(&input[j..]).ok_or(Self::err(ErrorCode::InvalidUnicodeEscape, u_pos))?;
                 j += 4;
-                if (0xD800..0xDC00).contains(&cp) && j + 6 < n && input[j] == b'\\' && input[j + 1] == b'u' {
+                if (0xD800..0xDC00).contains(&cp) && j + 6 < n && ab(input[j]) == b'\\' && ab(input[j + 1]) == b'u' {
                     let lo = hex4(&input[j + 2..]).ok_or(Self::err(ErrorCode::InvalidUnicodeEscape, j + 1))?;
                     if (0xDC00..0xE000).contains(&lo) {
                         cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
@@ -334,10 +533,15 @@ impl<'a> Parser<'a> {
                 if (0xD800..0xE000).contains(&cp) {
                     wtf8 = true;
                 }
+                cp
+            };
+            if UTF8 {
                 push_code_point(&mut self.scratch, cp);
+            } else {
+                self.scratch_cp.push(cp);
             }
             chunk = j;
-            j = scan::string_special(input, j, strict);
+            j = U::string_special(input, j, strict);
         }
     }
 
@@ -346,7 +550,7 @@ impl<'a> Parser<'a> {
         let n = b.len();
         let start = self.pos;
         let mut i = start;
-        let neg = b[i] == b'-';
+        let neg = self.at(i) == b'-';
         if neg {
             i += 1;
             if i >= n {
@@ -358,17 +562,17 @@ impl<'a> Parser<'a> {
         let mut sig: u32 = 0;
         let mut exact = true;
         let int_start = i;
-        match b[i] {
+        match self.at(i) {
             b'1'..=b'9' => {
                 while sig + 8 <= 19 {
-                    let Some(v) = eight_digits(b, i) else { break };
+                    let Some(v) = U::eight_digits(b, i) else { break };
                     mant = mant * 100_000_000 + v;
                     sig += 8;
                     i += 8;
                 }
-                while i < n && b[i].is_ascii_digit() {
+                while i < n && self.at(i).is_ascii_digit() {
                     if sig < 19 {
-                        mant = mant * 10 + (b[i] - b'0') as u64;
+                        mant = mant * 10 + (self.at(i) - b'0') as u64;
                         sig += 1;
                     } else {
                         exact = false;
@@ -382,20 +586,20 @@ impl<'a> Parser<'a> {
         let int_digits = i - int_start;
         let mut exp10: i64 = 0;
         let mut is_float = false;
-        if i + 1 < n && b[i] == b'.' && b[i + 1].is_ascii_digit() {
+        if i + 1 < n && self.at(i) == b'.' && self.at(i + 1).is_ascii_digit() {
             is_float = true;
             i += 1;
             // Eight digits at a time once the significand has started (leading
             // zeros are handled by the digit loop below).
             while mant != 0 && sig + 8 <= 19 {
-                let Some(v) = eight_digits(b, i) else { break };
+                let Some(v) = U::eight_digits(b, i) else { break };
                 mant = mant * 100_000_000 + v;
                 sig += 8;
                 exp10 -= 8;
                 i += 8;
             }
-            while i < n && b[i].is_ascii_digit() {
-                let d = b[i] - b'0';
+            while i < n && self.at(i).is_ascii_digit() {
+                let d = self.at(i) - b'0';
                 if mant == 0 && d == 0 {
                     exp10 -= 1; // leading zero: not significant
                 } else if sig < 19 {
@@ -408,21 +612,21 @@ impl<'a> Parser<'a> {
                 i += 1;
             }
         }
-        if i + 1 < n && (b[i] == b'e' || b[i] == b'E') {
+        if i + 1 < n && (self.at(i) == b'e' || self.at(i) == b'E') {
             let e_start = i;
             i += 1;
             let mut eneg = false;
-            if i + 1 < n && (b[i] == b'-' || b[i] == b'+') {
-                eneg = b[i] == b'-';
+            if i + 1 < n && (self.at(i) == b'-' || self.at(i) == b'+') {
+                eneg = self.at(i) == b'-';
                 i += 1;
             }
             let mut e: i64 = 0;
-            while i < n && b[i].is_ascii_digit() {
+            while i < n && self.at(i).is_ascii_digit() {
                 // Saturate: anything this large is 0 or infinity anyway.
-                e = (e * 10 + (b[i] - b'0') as i64).min(1 << 40);
+                e = (e * 10 + (self.at(i) - b'0') as i64).min(1 << 40);
                 i += 1;
             }
-            if b[i - 1].is_ascii_digit() {
+            if self.at(i - 1).is_ascii_digit() {
                 is_float = true;
                 exp10 += if eneg { -e } else { e };
             } else {
@@ -452,11 +656,7 @@ impl<'a> Parser<'a> {
         }
         let at = self.pos;
         let (loc, wtf8) = self.string()?;
-        let s = match loc {
-            StrLoc::Input(a, b) => &self.input[a..b],
-            StrLoc::Scratch => &self.scratch[..],
-        };
-        let k = sink.key(s, wtf8, at).map_err(Error::Sink)?;
+        let k = sink.key(self.str_at(loc, wtf8), at).map_err(Error::Sink)?;
         self.skip_ws();
         if self.peek() != Some(b':') {
             return Err(Self::err(ErrorCode::ExpectingColon, self.pos).into());
@@ -475,11 +675,7 @@ impl<'a> Parser<'a> {
             let mut value = match self.peek() {
                 Some(b'"') => {
                     let (loc, wtf8) = self.string()?;
-                    let s = match loc {
-                        StrLoc::Input(a, b) => &self.input[a..b],
-                        StrLoc::Scratch => &self.scratch[..],
-                    };
-                    sink.string(s, wtf8, at).map_err(Error::Sink)?
+                    sink.string(self.str_at(loc, wtf8), at).map_err(Error::Sink)?
                 }
                 Some(b'{') => {
                     if stack.len() >= max_depth {
@@ -543,7 +739,8 @@ impl<'a> Parser<'a> {
                 }
                 Some(b'-' | b'0'..=b'9') => {
                     let t = self.number()?;
-                    let raw = &self.input[t.start..t.end];
+                    let input = self.input;
+                    let raw = U::ascii(&input[t.start..t.end], &mut self.num);
                     if t.is_float {
                         let lit = FloatLit { raw, mantissa: t.mant, exp10: t.exp10, negative: t.neg, exact: t.exact };
                         sink.float(&lit).map_err(Error::Sink)?

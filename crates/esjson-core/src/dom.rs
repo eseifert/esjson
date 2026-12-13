@@ -11,7 +11,7 @@ use crate::error::{Error, ErrorCode, ParseError};
 use crate::escape;
 use crate::format::Layout;
 use crate::number;
-use crate::parse::{self, Constant, ParseOptions, Sink};
+use crate::parse::{self, Constant, ParseOptions, Sink, Str};
 
 /// Index of a node inside a [`Document`].
 pub type NodeId = usize;
@@ -132,6 +132,12 @@ impl DomSink<'_> {
     }
 }
 
+fn units_to_utf8<T: Copy + Into<u32>>(units: &[T]) -> (std::borrow::Cow<'static, [u8]>, bool) {
+    let mut out = Vec::new();
+    let surrogates = crate::utf8::encode(&mut out, units);
+    (std::borrow::Cow::Owned(out), surrogates)
+}
+
 impl Sink for DomSink<'_> {
     type Value = Node;
     type Array = usize;
@@ -166,13 +172,21 @@ impl Sink for DomSink<'_> {
     fn constant(&mut self, c: Constant) -> Result<Node, ParseError> {
         Ok(Node::Float(c.value()))
     }
-    fn string(&mut self, s: &[u8], wtf8: bool, pos: usize) -> Result<Node, ParseError> {
-        self.check_str(s, wtf8, pos)?;
-        let (off, len) = self.store(s)?;
+    fn string(&mut self, s: Str<'_>, pos: usize) -> Result<Node, ParseError> {
+        let (bytes, wtf8) = match s {
+            Str::Utf8 { bytes, wtf8 } => (std::borrow::Cow::Borrowed(bytes), wtf8),
+            // Code-unit input (not produced by Document::parse, which reads
+            // UTF-8): store it as UTF-8 like everything else.
+            Str::Latin1(u) => units_to_utf8(u),
+            Str::Ucs2(u) => units_to_utf8(u),
+            Str::Ucs4(u) => units_to_utf8(u),
+        };
+        self.check_str(&bytes, wtf8, pos)?;
+        let (off, len) = self.store(&bytes)?;
         Ok(Node::Str { off, len })
     }
-    fn key(&mut self, s: &[u8], wtf8: bool, pos: usize) -> Result<(Node, usize), ParseError> {
-        Ok((self.string(s, wtf8, pos)?, pos))
+    fn key(&mut self, s: Str<'_>, pos: usize) -> Result<(Node, usize), ParseError> {
+        Ok((self.string(s, pos)?, pos))
     }
     fn begin_array(&mut self) -> Result<usize, ParseError> {
         Ok(self.pending.len())

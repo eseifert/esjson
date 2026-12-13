@@ -28,7 +28,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use esjson_core::dom::{Document, DomOptions, Kind, Node, WriteError, WriteOptions};
 use esjson_core::format::Layout;
-use esjson_core::parse::{self, Constant, ParseOptions, Sink};
+use esjson_core::parse::{self, Constant, ParseOptions, Sink, Str};
 use esjson_core::{Error, ParseError, Writer};
 
 /// Status codes (`esjson_status`). 1..=17 are `esjson_core::ErrorCode`.
@@ -290,14 +290,16 @@ impl Sink for NullSink {
     fn constant(&mut self, _: Constant) -> Result<(), ParseError> {
         Ok(())
     }
-    fn string(&mut self, s: &[u8], wtf8: bool, pos: usize) -> Result<(), ParseError> {
-        if wtf8 && core::str::from_utf8(s).is_err() {
-            return Err(ParseError::new(esjson_core::ErrorCode::LoneSurrogate, pos));
+    fn string(&mut self, s: Str<'_>, pos: usize) -> Result<(), ParseError> {
+        if let Str::Utf8 { bytes, wtf8: true } = s {
+            if core::str::from_utf8(bytes).is_err() {
+                return Err(ParseError::new(esjson_core::ErrorCode::LoneSurrogate, pos));
+            }
         }
         Ok(())
     }
-    fn key(&mut self, s: &[u8], wtf8: bool, pos: usize) -> Result<(), ParseError> {
-        self.string(s, wtf8, pos)
+    fn key(&mut self, s: Str<'_>, pos: usize) -> Result<(), ParseError> {
+        self.string(s, pos)
     }
     fn begin_array(&mut self) -> Result<(), ParseError> {
         Ok(())

@@ -5,7 +5,7 @@ use core::ffi::c_char;
 use core::sync::atomic::Ordering;
 
 use esjson_core::error::count_chars;
-use esjson_core::parse::{self, Constant, FloatLit, ParseOptions, Sink, validate_wtf8};
+use esjson_core::parse::{self, Constant, FloatLit, ParseOptions, Sink, Str, validate_wtf8};
 use esjson_core::{Error, ErrorCode};
 
 use super::api::{FLAG_FREE_THREADED, MAX_DEPTH, Obj, Ssize};
@@ -374,6 +374,23 @@ impl PySink<'_> {
     fn text(&self, s: &[u8]) -> PyResult<PyRef> {
         str_from(self.a, s, false)
     }
+
+    /// The UTF-8 (or WTF-8) bytes of a string; the parser only receives
+    /// UTF-8 input here, so code units are converted (not reached yet).
+    #[inline(always)]
+    fn utf8<'s>(&self, s: Str<'s>) -> (std::borrow::Cow<'s, [u8]>, bool) {
+        let owned = |f: &dyn Fn(&mut Vec<u8>) -> bool| {
+            let mut v = Vec::new();
+            let surrogates = f(&mut v);
+            (std::borrow::Cow::Owned(v), surrogates)
+        };
+        match s {
+            Str::Utf8 { bytes, wtf8 } => (std::borrow::Cow::Borrowed(bytes), wtf8),
+            Str::Latin1(u) => owned(&|v| esjson_core::utf8::encode(v, u)),
+            Str::Ucs2(u) => owned(&|v| esjson_core::utf8::encode(v, u)),
+            Str::Ucs4(u) => owned(&|v| esjson_core::utf8::encode(v, u)),
+        }
+    }
 }
 
 impl<'a> Sink for PySink<'a> {
@@ -436,12 +453,15 @@ impl<'a> Sink for PySink<'a> {
     }
 
     #[inline]
-    fn string(&mut self, s: &[u8], wtf8: bool, _pos: usize) -> PyResult<PyRef> {
-        str_from(self.a, s, wtf8)
+    fn string(&mut self, s: Str<'_>, _pos: usize) -> PyResult<PyRef> {
+        let (s, wtf8) = self.utf8(s);
+        str_from(self.a, &s, wtf8)
     }
 
     #[inline]
-    fn key(&mut self, s: &[u8], wtf8: bool, _pos: usize) -> PyResult<PyRef> {
+    fn key(&mut self, s: Str<'_>, _pos: usize) -> PyResult<PyRef> {
+        let (s, wtf8) = self.utf8(s);
+        let s = &s[..];
         if !wtf8 && s.len() <= KEY_CACHE_MAX_LEN {
             if let Some(g) = self.global_keys.as_mut() {
                 return g.get_or_create(self.a, s);

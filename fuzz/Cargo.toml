@@ -38,3 +38,10 @@ path = "fuzz_targets/float.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "units"
+path = "fuzz_targets/units.rs"
+test = false
+doc = false
+bench = false
