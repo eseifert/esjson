@@ -144,17 +144,20 @@ pub fn string_special_u32(units: &[u32], mut i: usize, stop_on_control: bool) ->
 #[inline(always)]
 pub fn escape_special(bytes: &[u8], mut i: usize, ascii_only: bool) -> usize {
     let n = bytes.len();
+    let start = i;
     while i + 8 <= n {
-        let w = load(bytes, i);
-        let mut m = eq_mask(w, b'"') | eq_mask(w, b'\\') | lt_mask(w, 0x20);
-        if ascii_only {
-            m |= w | eq_mask(w, 0x7F);
-        }
-        m &= HI;
+        let m = escape_mask(load(bytes, i), ascii_only);
         if m != 0 {
             return i + first_lane(m);
         }
         i += 8;
+    }
+    if i < n && n >= start + 8 {
+        // The last word, overlapping bytes this call found clean: those flag
+        // nothing (and cause no borrow), so its lowest flag is exact. Bytes
+        // before `start` are unknown and must not be part of it.
+        let m = escape_mask(load(bytes, n - 8), ascii_only);
+        return if m != 0 { n - 8 + first_lane(m) } else { n };
     }
     while i < n {
         let b = bytes[i];
@@ -164,6 +167,37 @@ pub fn escape_special(bytes: &[u8], mut i: usize, ascii_only: bool) -> usize {
         i += 1;
     }
     n
+}
+
+/// High bit set in the lanes of `w` that need escaping (lowest one exact):
+/// `"`, `\`, controls and, with `ascii_only`, DEL and non-ASCII bytes.
+#[inline(always)]
+fn escape_mask(w: u64, ascii_only: bool) -> u64 {
+    let mut m = eq_mask(w, b'"') | eq_mask(w, b'\\') | lt_mask(w, 0x20);
+    if ascii_only {
+        m |= w | eq_mask(w, 0x7F);
+    }
+    m & HI
+}
+
+/// True if no byte of `s` (at most 16 bytes) needs escaping, see
+/// [`escape_special`]: two overlapping word loads instead of a loop.
+#[inline(always)]
+pub fn short_needs_no_escape(s: &[u8], ascii_only: bool) -> bool {
+    let n = s.len();
+    debug_assert!(n <= 16);
+    if n >= 8 {
+        (escape_mask(load(s, 0), ascii_only) | escape_mask(load(s, n - 8), ascii_only)) == 0
+    } else if n >= 4 {
+        let half = |i: usize| {
+            let mut w = [0u8; 4];
+            w.copy_from_slice(&s[i..i + 4]);
+            u64::from(u32::from_le_bytes(w))
+        };
+        escape_mask(half(0) | half(n - 4) << 32, ascii_only) == 0
+    } else {
+        s.iter().all(|&b| !(b == b'"' || b == b'\\' || b < 0x20 || (ascii_only && b >= 0x7F)))
+    }
 }
 
 /// True if every byte is ASCII.
@@ -226,6 +260,34 @@ mod tests {
                             .position(|&c| c == b'"' as u16 || c == b'\\' as u16 || (ctl && c < 0x20))
                             .map_or(len, |p| p + start);
                         assert_eq!(string_special_u16(&v16, start, ctl), naive16, "{v16:?} {start}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn escape_scans_match_naive() {
+        let special = |b: u8, ascii: bool| b == b'"' || b == b'\\' || b < 0x20 || (ascii && b >= 0x7F);
+        let alphabet = [b'a', b'"', b'\\', 0, 0x1F, 0x20, 0x7E, 0x7F, 0x80, 0xFF, b'Z'];
+        let mut state = 0x1234_5678_9ABC_DEF1u64;
+        let rounds = if cfg!(miri) { 2 } else { 300 };
+        for len in 0..40 {
+            for _ in 0..rounds {
+                let v: Vec<u8> = (0..len)
+                    .map(|_| {
+                        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                        let r = (state >> 33) as usize;
+                        if r % 4 == 0 { alphabet[r % alphabet.len()] } else { b'a' + (r % 26) as u8 }
+                    })
+                    .collect();
+                for ascii in [false, true] {
+                    for start in 0..=len {
+                        let naive = v[start..].iter().position(|&b| special(b, ascii)).map_or(len, |p| p + start);
+                        assert_eq!(escape_special(&v, start, ascii), naive, "{v:?} {start} {ascii}");
+                    }
+                    if len <= 16 {
+                        assert_eq!(short_needs_no_escape(&v, ascii), !v.iter().any(|&b| special(b, ascii)), "{v:?}");
                     }
                 }
             }

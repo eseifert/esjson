@@ -77,6 +77,17 @@ static NEEDS_ESCAPE: [bool; 256] = {
 /// is pure ASCII. Without it only `"`, `\` and control characters are
 /// escaped and the bytes are copied through unchanged.
 pub fn write_str(out: &mut Vec<u8>, s: &[u8], ascii_only: bool) {
+    let n = s.len();
+    if n <= 16 && scan::short_needs_no_escape(s, ascii_only) {
+        // Most keys and many values: a window pre-filled with quotes and
+        // fixed-size copies (no memcpy call); the byte after the string is
+        // already the closing quote.
+        let base = out.len();
+        out.extend_from_slice(&[b'"'; 18]);
+        copy_short(&mut out[base + 1..base + 1 + n], s);
+        out.truncate(base + n + 2);
+        return;
+    }
     out.reserve(s.len() + 2);
     out.push(b'"');
     let n = s.len();
@@ -125,31 +136,57 @@ pub fn write_str(out: &mut Vec<u8>, s: &[u8], ascii_only: bool) {
     out.push(b'"');
 }
 
+/// `dst.copy_from_slice(src)` for at most 16 bytes, as two overlapping
+/// fixed-size copies.
+#[inline(always)]
+fn copy_short(dst: &mut [u8], src: &[u8]) {
+    let n = src.len();
+    if n >= 8 {
+        dst[..8].copy_from_slice(&src[..8]);
+        dst[n - 8..n].copy_from_slice(&src[n - 8..n]);
+    } else if n >= 4 {
+        dst[..4].copy_from_slice(&src[..4]);
+        dst[n - 4..n].copy_from_slice(&src[n - 4..n]);
+    } else if n > 0 {
+        dst[0] = src[0];
+        dst[n / 2] = src[n / 2];
+        dst[n - 1] = src[n - 1];
+    }
+}
+
 /// Appends a string given as code units — Latin-1 (`u8`), UCS-2 (`u16`) or
 /// UCS-4 (`u32`), i.e. CPython's internal representations — as a quoted
 /// JSON string, exactly like [`write_str`] on its (WTF-)8 encoding. Returns
 /// true if a lone surrogate was written raw (only without `ascii_only`).
 pub fn write_units<T: Copy + Into<u32>>(out: &mut Vec<u8>, units: &[T], ascii_only: bool) -> bool {
     if ascii_only {
-        // Output is mostly escapes for non-ASCII text: append as we go.
+        // Output is mostly escapes for non-ASCII text. Escape 16 units at a
+        // time into a local buffer (12 bytes per unit at most: a surrogate
+        // pair) and append each chunk at once.
         out.reserve(units.len() + 2);
         out.push(b'"');
-        for &u in units {
-            let c: u32 = u.into();
-            if c < 0x80 {
-                let b = c as u8;
-                if NEEDS_ESCAPE[c as usize] || b == 0x7F {
-                    push_ascii_escape(out, b);
+        let mut chunk = [0u8; 16 * 12];
+        for part in units.chunks(16) {
+            let mut j = 0;
+            for &u in part {
+                let c: u32 = u.into();
+                if c < 0x80 {
+                    let b = c as u8;
+                    if NEEDS_ESCAPE[c as usize] || b == 0x7F {
+                        j += put_ascii_escape(&mut chunk, j, b);
+                    } else {
+                        chunk[j] = b;
+                        j += 1;
+                    }
+                } else if c >= 0x10000 {
+                    let v = c - 0x10000;
+                    j += put_u_escape(&mut chunk, j, 0xD800 | (v >> 10));
+                    j += put_u_escape(&mut chunk, j, 0xDC00 | (v & 0x3FF));
                 } else {
-                    out.push(b);
+                    j += put_u_escape(&mut chunk, j, c);
                 }
-            } else if c >= 0x10000 {
-                let v = c - 0x10000;
-                push_u_escape(out, 0xD800 | (v >> 10));
-                push_u_escape(out, 0xDC00 | (v & 0x3FF));
-            } else {
-                push_u_escape(out, c);
             }
+            out.extend_from_slice(&chunk[..j]);
         }
         out.push(b'"');
         return false;
