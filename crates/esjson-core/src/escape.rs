@@ -136,6 +136,58 @@ pub fn write_str(out: &mut Vec<u8>, s: &[u8], ascii_only: bool) {
     out.push(b'"');
 }
 
+/// Item and key separators of one or two bytes each (the stdlib defaults
+/// `", "`/`": "` and the compact `","`/`":"`), for [`write_short_key`].
+#[derive(Clone, Copy, Debug)]
+pub struct ShortSeps {
+    item: [u8; 2],
+    item_two: bool,
+    key: [u8; 2],
+    key_two: bool,
+}
+
+impl ShortSeps {
+    /// None if a separator is empty or longer than two bytes.
+    pub fn new(item: &[u8], key: &[u8]) -> Option<Self> {
+        let pad = |s: &[u8]| match *s {
+            [a] => Some(([a, 0], false)),
+            [a, b] => Some(([a, b], true)),
+            _ => None,
+        };
+        let (item, item_two) = pad(item)?;
+        let (key, key_two) = pad(key)?;
+        Some(ShortSeps { item, item_two, key, key_two })
+    }
+}
+
+/// Appends a dict key as `[item separator] "s" key separator` (the item
+/// separator unless `first`) if `s` has at most 32 bytes and needs no
+/// escaping: one fixed-size window instead of three appends. Returns false
+/// and appends nothing otherwise.
+#[inline(always)]
+pub fn write_short_key(out: &mut Vec<u8>, seps: &ShortSeps, first: bool, s: &[u8], ascii_only: bool) -> bool {
+    let n = s.len();
+    if n > 32 || !scan::short_needs_no_escape(s, ascii_only) {
+        return false;
+    }
+    let base = out.len();
+    out.extend_from_slice(&[b'"'; 40]);
+    let w = &mut out[base..base + 40];
+    // Item separator (two bytes written, `p` of them kept), opening quote,
+    // key; the closing quote is the pre-filled byte after the key.
+    let p = if first {
+        0
+    } else {
+        w[..2].copy_from_slice(&seps.item);
+        1 + usize::from(seps.item_two)
+    };
+    w[p] = b'"';
+    copy_short(&mut w[p + 1..p + 1 + n], s);
+    w[p + 2 + n..p + 4 + n].copy_from_slice(&seps.key);
+    out.truncate(base + p + 3 + n + usize::from(seps.key_two));
+    true
+}
+
 /// `dst.copy_from_slice(src)` for at most 32 bytes, as two overlapping
 /// fixed-size copies.
 #[inline(always)]
@@ -306,6 +358,38 @@ mod tests {
         assert_eq!(esc("\u{7f}\u{e9}\u{20ac}\u{1f600}", true), r#""\u007f\u00e9\u20ac\ud83d\ude00""#);
         assert_eq!(esc("\u{7f}é€😀/", false), "\"\u{7f}é€😀/\"");
         assert_eq!(esc("\u{2028}", false), "\"\u{2028}\"");
+    }
+
+    #[test]
+    fn short_keys_match_separate_writes() {
+        let keys: [&[u8]; 9] = [b"", b"a", b"id", b"abc", b"name", b"12345678", b"nine char", &[b'k'; 32], &[b'k'; 33]];
+        let seps: [(&[u8], &[u8]); 4] = [(b", ", b": "), (b",", b":"), (b",", b": "), (b", ", b":")];
+        for (item, key) in seps {
+            let ss = ShortSeps::new(item, key).unwrap();
+            for k in keys.into_iter().chain([&b"q\"x"[..], b"tab\t", b"\x7f", "\u{e9}".as_bytes()]) {
+                for first in [true, false] {
+                    for ascii in [true, false] {
+                        let mut want = b"[".to_vec();
+                        if !first {
+                            want.extend_from_slice(item);
+                        }
+                        write_str(&mut want, k, ascii);
+                        want.extend_from_slice(key);
+                        let mut got = b"[".to_vec();
+                        if write_short_key(&mut got, &ss, first, k, ascii) {
+                            assert_eq!(got, want, "{k:?}");
+                        } else {
+                            assert_eq!(got, b"[", "{k:?}");
+                            // Rejected only if too long or in need of escapes.
+                            let special = |b: u8| b == b'"' || b == b'\\' || b < 0x20 || (ascii && b >= 0x7F);
+                            assert!(k.len() > 32 || k.iter().any(|&b| special(b)), "{k:?} rejected");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(ShortSeps::new(b"", b":").is_none());
+        assert!(ShortSeps::new(b",", b" : ").is_none());
     }
 
     #[test]

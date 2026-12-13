@@ -81,6 +81,9 @@ struct Encoder<'a> {
     n_markers: usize,
     deep_markers: Option<HashSet<usize>>,
     surrogates: bool,
+    /// Separators for [`escape::write_short_key`] (single-line output with
+    /// separators of one or two bytes).
+    short_seps: Option<escape::ShortSeps>,
     max_depth: usize,
     /// Current recursion depth (containers and default() results).
     depth: usize,
@@ -611,7 +614,32 @@ impl<'a> Encoder<'a> {
     /// Converts a dict key to its JSON string form and writes it with the
     /// preceding separator. Returns false if the key is skipped. Runs no
     /// user code except on the error path (which aborts the encoding).
+    ///
+    /// Short ASCII `str` keys without escapes (nearly all keys) are written
+    /// together with both separators here; everything else in `key_slow`.
+    #[inline(always)]
     fn key(&mut self, k: Obj, first: bool) -> PyResult<bool> {
+        let a = self.a;
+        let l = &a.layout;
+        let ascii = self.flag(D_ASCII);
+        if let Some(seps) = &self.short_seps {
+            // SAFETY: live object.
+            let t = unsafe { type_of(a, k) };
+            if t == a.str_type && l.has(LAYOUT_STR) {
+                // SAFETY: exact str, kept alive by the dict; no Python code
+                // runs while its bytes are used.
+                if let Some(b) = unsafe { fast::ascii_str(l, k) } {
+                    if escape::write_short_key(&mut self.out, seps, first, b, ascii) {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        self.key_slow(k, first)
+    }
+
+    #[inline(never)]
+    fn key_slow(&mut self, k: Obj, first: bool) -> PyResult<bool> {
         let a = self.a;
         // SAFETY: live object.
         let t = unsafe { type_of(a, k) };
@@ -873,6 +901,7 @@ pub(super) fn dumps_impl<'a>(
         n_markers: 0,
         deep_markers: None,
         surrogates: false,
+        short_seps: if indent.is_none() { escape::ShortSeps::new(item_sep, key_sep) } else { None },
         max_depth: MAX_DEPTH.load(Ordering::Relaxed),
         depth: 0,
         level: 0,

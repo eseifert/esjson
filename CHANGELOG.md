@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- `dumps`/`dumpb`: dict keys, integers and string checks need fewer instructions (12–15% fewer on twitter, citm_catalog and records).
+
 ## [0.1.0] - 2026-12-13
 
 ### Added

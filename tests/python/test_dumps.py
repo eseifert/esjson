@@ -99,6 +99,27 @@ def test_samples(i, opts, check_dumps):
     check_dumps([SAMPLES[i], {"k": SAMPLES[i]}], **opts)
 
 
+KEY_EDGE_CASES = [
+    "", "a", "x" * 31, "x" * 32, "x" * 33, "k" * 40, 'q"', "back\\slash", "tab\t", "\x7f", "\x1f" * 8, "é", "€uro",
+    "😀", "\ud800", "x" * 31 + "é", "x" * 32 + '"',
+]
+
+
+@pytest.mark.parametrize("seps", [None, (",", ":"), (",", ": "), (", ", ":"), (" , ", ":"), ("", "")])
+@pytest.mark.parametrize("ensure_ascii", [True, False])
+def test_dict_keys(seps, ensure_ascii, check_dumps):
+    # Short keys take a path that writes separators and key at once.
+    d = {k: i for i, k in enumerate(KEY_EDGE_CASES)}
+    opts = {"ensure_ascii": ensure_ascii}
+    if seps is not None:
+        opts["separators"] = seps
+    check_dumps(d, **opts)
+    check_dumps([d, {"a": d}, {}, {"b": []}], **opts)
+    # A skipped first key: the next key is the first one written.
+    check_dumps({(1,): 0, "a": 1, (2,): 2, "b": 3}, skipkeys=True, **opts)
+    check_dumps({(1,): 0}, skipkeys=True, **opts)
+
+
 def test_errors(check_dumps):
     check_dumps(object())
     check_dumps([1, {"a": [object()]}])
