@@ -7,6 +7,9 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+readme = "README.md"
+keywords = ["json", "parser", "serializer", "ffi", "python"]
+categories = ["encoding", "development-tools::ffi", "api-bindings"]
 
 [lib]
 name = "esjson"

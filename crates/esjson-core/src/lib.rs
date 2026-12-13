@@ -33,5 +33,10 @@ pub use format::Layout;
 pub use parse::{Constant, ParseOptions, Sink, parse, parse_prefix};
 pub use writer::Writer;
 
+// The README's example is compiled and run as a doctest.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
+
 /// Library version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
