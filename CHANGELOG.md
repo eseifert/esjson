@@ -15,6 +15,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Python package: one `py3-none` wheel per platform for CPython 3.10–3.15, including free-threaded builds.
 - Python extensions: `dumpb()`, `get_max_depth()`/`set_max_depth()`, `patch_stdlib()`, `NATIVE`.
 - `loads`, `dumps` and `dumpb` are native builtins that handle common calls without a Python wrapper.
+- Process-wide cache of decoded keys for documents up to 64 KiB (GIL builds); `set_key_cache()`/`get_key_cache()`.
 - Differential tests against the stdlib, C API tests under ASan/UBSan and cargo-fuzz targets.
 - CPython's own `test_json` suite runs against esjson (`tests/cpython/run_test_json.py`) and passes on 3.10–3.15.
 - Reproducible benchmarks (throughput and peak memory) and a drop-in compatibility matrix.

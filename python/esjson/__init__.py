@@ -100,6 +100,30 @@ def set_max_depth(depth: int) -> None:
         _native.funcs["set_max_depth"](depth)
 
 
+def get_key_cache() -> bool:
+    """Whether the process-wide cache of decoded object keys is enabled."""
+    return bool(_native.funcs["get_key_cache"]()) if NATIVE else False
+
+
+def set_key_cache(enabled: bool) -> None:
+    """Enable or disable the process-wide cache of decoded object keys.
+
+    The cache (GIL builds only; at most 1024 keys of up to 64 bytes, each hit
+    verified by a full comparison) lets documents with recurring keys share
+    the key ``str`` objects. Disabling it also empties it; see
+    docs/security.md for the trade-offs.
+    """
+    if NATIVE:
+        _native.funcs["set_key_cache"](bool(enabled))
+
+
+if NATIVE:
+    import atexit as _atexit
+
+    # Release the cached key objects while the interpreter is still alive.
+    _atexit.register(_native.funcs["clear_key_cache"])
+
+
 # --------------------------------------------------------------------------
 # Decoding
 # --------------------------------------------------------------------------

@@ -55,7 +55,7 @@ Consequences:
 * strings: `PyUnicode_FromStringAndSize` (CPython validates/decodes); strings with lone surrogates (`"\ud800"`) are WTF-8 encoded and decoded with `surrogatepass`, exactly as the stdlib produces them;
 * integers: `PyLong_FromLongLong`, or `PyLong_FromString` for big values — which enforces `sys.get_int_max_str_digits()` like `int()` does;
 * floats: the parser collects the significand and exponent while scanning; Clinger's fast path or Eisel–Lemire computes the correctly rounded value without re-parsing (std's algorithm is the fallback for > 19 digits);
-* object keys: a **per-call** key cache (1024 direct-mapped slots, keys up to 64 bytes) reuses `str` objects for repeated keys — like the stdlib's `memo` — and saves allocations and hashing. A hit requires a full byte comparison; nothing is shared between calls, threads or interpreters;
+* object keys: a key cache (1024 direct-mapped slots, keys up to 64 bytes) reuses `str` objects for repeated keys — like the stdlib's `memo` — and saves allocations and hashing. A hit requires a full byte comparison. Large documents use a cache that lives for one call; documents up to 64 KiB use a process-wide one on GIL builds, so that many small documents with the same keys (API payloads) share the key objects. The shared cache is only touched while no Python code can run (no hooks, GC paused), is cleared at interpreter exit, ignores entries of an earlier interpreter (generation counter), and can be disabled with `esjson.set_key_cache(False)`;
 * the cyclic GC is paused while a document is built (it can find nothing in a fresh acyclic tree) — only when no user hooks run and the GIL makes the pause invisible to other threads (never on free-threaded builds).
 
 Errors are reported as `(code, char position)` through a private exception; `__init__.py` turns them into `json.JSONDecodeError` with the stdlib's exact message and position. Inputs the native code does not take (UTF-16/32 bytes, invalid UTF-8, `str` subclasses, `bytearray`) are first normalized exactly the way `json.loads` does, so the stdlib's own exceptions surface.
@@ -82,7 +82,7 @@ Behaviour of the stdlib `json` changes between versions *and patch releases*. In
 
 ## Free-threaded CPython (3.13t+)
 
-* `loads` reads only immutable inputs (`str`, `bytes`; `bytearray` is copied first) and builds private objects; the key cache is per call.
+* `loads` reads only immutable inputs (`str`, `bytes`; `bytearray` is copied first) and builds private objects; the key cache is per call (the process-wide cache is not used without a GIL).
 * `dumps` iterates lists with `PyList_GetItemRef` (atomic strong references, size re-read every step) and dicts inside `PyCriticalSection_Begin/End` (CPython's per-object lock), so concurrent mutation by other threads cannot cause use-after-free.
 * esjson is not an extension module, so importing it never re-enables the GIL.
 

@@ -33,7 +33,7 @@ import esjson
 esjson.patch_stdlib()         # json.loads/load/dumps/dump now use esjson
 ```
 
-Extras that are not part of the `json` API: `esjson.dumpb()` (returns UTF-8 `bytes`), `esjson.set_max_depth()` / `get_max_depth()` and `esjson.NATIVE`. The two deliberate differences from the stdlib — a configurable nesting limit (default 1024) and `dump()` writing the document in one call — are listed in [docs/compatibility.md](docs/compatibility.md).
+Extras that are not part of the `json` API: `esjson.dumpb()` (returns UTF-8 `bytes`), `esjson.set_max_depth()` / `get_max_depth()`, `esjson.set_key_cache()` / `get_key_cache()` and `esjson.NATIVE`. The two deliberate differences from the stdlib — a configurable nesting limit (default 1024) and `dump()` writing the document in one call — are listed in [docs/compatibility.md](docs/compatibility.md).
 
 ## Performance
 
@@ -96,7 +96,7 @@ No other library we found combines full stdlib compatibility with a Rust/memory-
 
 ## Security
 
-esjson is designed for untrusted input: memory-safe core, iterative parser with depth limit, CPython's integer-digit limit, per-call caches only (no state shared between documents), no parser differentials with the stdlib, fuzzing, ASan/UBSan, Miri. See [docs/security.md](docs/security.md). Please report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
+esjson is designed for untrusted input: memory-safe core, iterative parser with depth limit, CPython's integer-digit limit, bounded key caches that compare full keys (never hashes alone), no parser differentials with the stdlib, fuzzing, ASan/UBSan, Miri. See [docs/security.md](docs/security.md). Please report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 
 ## How it works
 

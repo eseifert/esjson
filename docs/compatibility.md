@@ -58,5 +58,6 @@ Not part of the `json` API, available as `esjson.<name>`:
 
 * `dumpb(obj, **options) -> bytes` — like `dumps` but returns UTF-8 `bytes` (saves building the `str`).
 * `get_max_depth()`, `set_max_depth(n)` — the nesting limit.
+* `get_key_cache()`, `set_key_cache(enabled)` — the process-wide cache of decoded object keys (see [security.md](security.md)).
 * `patch_stdlib()` — replace `json.loads/load/dumps/dump` process-wide, for libraries that `import json` themselves.
 * `NATIVE` — `True` when the Rust backend is active.

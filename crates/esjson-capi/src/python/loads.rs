@@ -113,6 +113,118 @@ impl KeyCache {
     }
 }
 
+/// Process-wide key cache (CPython builds with a GIL only).
+///
+/// Same lookup rules as [`KeyCache`] (direct mapped, full byte comparison
+/// before every hit), but it survives between calls, so documents with the
+/// same keys (API payloads, records) reuse the `str` objects instead of
+/// allocating them for every document. It holds at most
+/// `KEY_CACHE_SLOTS` strings of at most `KEY_CACHE_MAX_LEN` bytes.
+///
+/// It is only used while parsing without hooks with the GC paused: no
+/// Python code can run during such a parse, so the GIL is never released
+/// while the mutex is held (it is taken with `try_lock` regardless). The
+/// Python package clears it at interpreter exit; entries from an earlier
+/// interpreter (embedding: `Py_Finalize` + `Py_Initialize`) are recognized
+/// by their generation and never touched.
+struct GlobalKeys {
+    slots: Vec<GlobalSlot>,
+    /// Interpreter generation, refreshed whenever the lock is taken.
+    generation: u32,
+}
+
+/// Inputs up to this size use the process-wide key cache.
+const GLOBAL_KEYS_MAX_INPUT: usize = 64 * 1024;
+
+#[derive(Clone, Copy)]
+struct GlobalSlot {
+    obj: Obj,
+    generation: u32,
+    len: u8,
+    bytes: [u8; KEY_CACHE_MAX_LEN],
+}
+
+// SAFETY: only accessed under the mutex, with the GIL held.
+unsafe impl Send for GlobalKeys {}
+
+static GLOBAL_KEYS: std::sync::Mutex<GlobalKeys> =
+    std::sync::Mutex::new(GlobalKeys { slots: Vec::new(), generation: 0 });
+
+/// Global key cache enabled (`esjson.set_key_cache`).
+pub(super) static GLOBAL_KEYS_ENABLED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
+
+impl GlobalKeys {
+    fn get_or_create(&mut self, a: &Api, s: &[u8]) -> PyResult<PyRef> {
+        if self.slots.len() != KEY_CACHE_SLOTS {
+            let empty = GlobalSlot { obj: core::ptr::null_mut(), generation: 0, len: 0, bytes: [0; KEY_CACHE_MAX_LEN] };
+            self.slots = vec![empty; KEY_CACHE_SLOTS];
+        }
+        let generation = self.generation;
+        let slot = &mut self.slots[KeyCache::slot(s)];
+        let live = !slot.obj.is_null() && slot.generation == generation;
+        if live && slot.len as usize == s.len() && &slot.bytes[..s.len()] == s {
+            // SAFETY: the cache holds a strong reference to `obj`.
+            return Ok(unsafe { PyRef::borrowed(a, slot.obj) });
+        }
+        let k = str_from(a, s, false)?;
+        if live {
+            // SAFETY: release the evicted entry's reference (a str: no
+            // finalizer can run).
+            unsafe { (a.decref)(slot.obj) };
+        }
+        // SAFETY: `k` is valid; the cache keeps its own reference.
+        unsafe { (a.incref)(k.as_ptr()) };
+        slot.obj = k.as_ptr();
+        slot.generation = generation;
+        slot.len = s.len() as u8;
+        slot.bytes[..s.len()].copy_from_slice(s);
+        Ok(k)
+    }
+
+    fn clear(&mut self, a: &Api) {
+        let generation = super::api::generation();
+        for slot in &mut self.slots {
+            if !slot.obj.is_null() && slot.generation == generation {
+                // SAFETY: the cache owns one reference per live slot.
+                unsafe { (a.decref)(slot.obj) };
+            }
+            slot.obj = core::ptr::null_mut();
+        }
+    }
+}
+
+/// Releases the process-wide key cache (called at interpreter exit and by
+/// `esjson.set_key_cache(False)`).
+///
+/// # Safety
+/// GIL held.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn esjson_py_clear_key_cache() {
+    let Some(a) = super::api() else { return };
+    if let Ok(mut g) = GLOBAL_KEYS.try_lock() {
+        g.clear(a);
+    }
+}
+
+/// Enables or disables the process-wide key cache.
+///
+/// # Safety
+/// GIL held.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn esjson_py_set_key_cache(enabled: bool) {
+    GLOBAL_KEYS_ENABLED.store(enabled, core::sync::atomic::Ordering::Relaxed);
+    if !enabled {
+        // SAFETY: forwarded caller guarantee.
+        unsafe { esjson_py_clear_key_cache() };
+    }
+}
+
+/// Returns whether the process-wide key cache is enabled.
+#[unsafe(no_mangle)]
+pub extern "C" fn esjson_py_get_key_cache() -> bool {
+    GLOBAL_KEYS_ENABLED.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 /// Optional hooks; `None` means "stdlib default behaviour".
 #[derive(Clone, Copy)]
 struct Hooks {
@@ -175,6 +287,7 @@ struct PySink<'a> {
     a: &'a Api,
     hooks: Hooks,
     keys: KeyCache,
+    global_keys: Option<std::sync::MutexGuard<'static, GlobalKeys>>,
     cbuf: Vec<u8>,
     /// Values of the arrays under construction (owned references).
     values: Vec<PyRef>,
@@ -199,7 +312,7 @@ impl Drop for PySink<'_> {
 impl<'a> PySink<'a> {
     fn new(a: &'a Api, hooks: Hooks) -> Self {
         let (slots, arena, used, values) = SPARE.with(|c| c.take()).unwrap_or_default();
-        PySink { a, hooks, keys: KeyCache { slots, arena, used }, cbuf: Vec::new(), values }
+        PySink { a, hooks, keys: KeyCache { slots, arena, used }, global_keys: None, cbuf: Vec::new(), values }
     }
 }
 
@@ -276,6 +389,9 @@ impl<'a> Sink for PySink<'a> {
     #[inline]
     fn key(&mut self, s: &[u8], wtf8: bool, _pos: usize) -> PyResult<PyRef> {
         if !wtf8 && s.len() <= KEY_CACHE_MAX_LEN {
+            if let Some(g) = self.global_keys.as_mut() {
+                return g.get_or_create(self.a, s);
+            }
             self.keys.get_or_create(self.a, s)
         } else {
             str_from(self.a, s, wtf8)
@@ -432,9 +548,21 @@ pub(super) fn loads_impl(a: &Api, s: Obj, flags: u32, hooks: Obj) -> PyResult<Py
     // GIL guarantees no other thread can observe or change the GC state
     // between disable and restore (not on free-threaded builds).
     let pause_gc = hooks.is_none() && a.flags & FLAG_FREE_THREADED == 0;
+    // The same condition makes the process-wide key cache safe to use (see
+    // `GlobalKeys`).
+    // Large documents repeat their keys anyway (the per-call cache catches
+    // that); the shared cache pays off for many small documents.
+    if pause_gc && bytes.len() <= GLOBAL_KEYS_MAX_INPUT && GLOBAL_KEYS_ENABLED.load(Ordering::Relaxed) {
+        sink.global_keys = GLOBAL_KEYS.try_lock().ok();
+        if let Some(g) = sink.global_keys.as_mut() {
+            g.generation = super::api::generation();
+        }
+    }
     // SAFETY: GIL held.
     let was_enabled = pause_gc && unsafe { (a.gc_disable)() } != 0;
     let r = parse::parse(bytes, &options(flags, input.wtf8), &mut sink);
+    // Release the process-wide cache before anything else can run.
+    drop(sink.global_keys.take());
     if was_enabled {
         // SAFETY: GIL held; restores the state found above.
         unsafe { (a.gc_enable)() };

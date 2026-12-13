@@ -32,7 +32,7 @@ Goals, in order: no memory-safety violation; never accept or produce something t
 | nesting depth (`loads`, `dumps`) | 1024 (`esjson.set_max_depth`) | `RecursionError`; the parser is iterative, so even a 10 MB `[[[[…` costs only a linear scan |
 | C stack (`dumps`) | CPython's own check | `Py_EnterRecursiveCall`, like the stdlib encoder |
 | integer digits | `sys.get_int_max_str_digits()` (4300) | `ValueError`, same as `int()`; prevents quadratic conversion (CVE-2020-10735) |
-| key cache | 1024 slots × 64-byte keys, per call | direct mapped: O(1) per key even for colliding keys (no hash flooding) |
+| key cache | 1024 slots × keys ≤ 64 bytes, per call; plus one process-wide cache of the same size (GIL builds, inputs ≤ 64 KiB) | direct mapped: O(1) per key even for colliding keys (no hash flooding); every hit is verified by comparing the full key bytes |
 | circular references | ancestor set: linear scan for 32 levels, hash set beyond | O(1) per container even for deep structures |
 
 The C API additionally offers `max_int_digits`, a duplicate-key check (`ESJSON_PARSE_REJECT_DUPLICATE_KEYS`) and rejects lone surrogates and NaN by default (strict RFC 8259); input larger than 2 GiB is rejected.
@@ -46,7 +46,7 @@ esjson accepts exactly what `json.loads` accepts and produces exactly what `json
 * Grammar, escapes, surrogate handling, number syntax, duplicate keys (last wins), whitespace and BOM handling mirror CPython's `_json.c`.
 * Version-specific stdlib behaviour is **probed at import**, not assumed.
 * Differential tests against the stdlib of the running interpreter (`tests/python`): curated edge cases, every option combination, and Hypothesis property tests over random text, random bytes and random object trees. Floats are checked bit-exactly on millions of values.
-* No cross-call state: the key cache lives for one call, so one request can never influence how another is decoded (a hash-only global key cache is how key confusion bugs arise in other libraries).
+* No key confusion: a cached key is only reused after comparing its full bytes, never on a hash match (hash-only key caches are how key-confusion bugs arise in other libraries). The process-wide key cache (CPython builds with a GIL, documents up to 64 KiB) holds only `str` objects, is cleared at interpreter exit, and can be switched off with `esjson.set_key_cache(False)`. It is shared state: the time to decode a document can reveal whether one of its keys was decoded recently in the same process — a timing side channel of a few nanoseconds per key, comparable to CPU caches. Disable it if that matters for you; nothing else is shared between calls.
 
 ### Testing
 

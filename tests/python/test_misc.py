@@ -151,3 +151,35 @@ def test_entry_points_look_like_functions():
     if esjson.NATIVE:
         assert repr(esjson.loads) == "<built-in function loads>"
         assert esjson.loads.__module__ == "esjson"
+
+
+@pytest.mark.skipif(not esjson.NATIVE, reason="native backend")
+def test_process_wide_key_cache():
+    import sysconfig
+
+    free_threaded = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
+    old = esjson.get_key_cache()
+    try:
+        esjson.set_key_cache(True)
+        a = esjson.loads('{"some_key": 1}')
+        b = esjson.loads('{"some_key": 2}')
+        shared = next(iter(a)) is next(iter(b))
+        assert shared != free_threaded  # GIL builds share keys across calls
+        # Many distinct and colliding keys: results stay exact.
+        for i in range(5000):
+            doc = {f"k{i}": i, f"k{i * 7919}": [i], "x" * (i % 70): None}
+            assert esjson.loads(json.dumps(doc)) == doc
+        # Reference counts do not drift (no leak, no premature release).
+        key = next(iter(esjson.loads('{"refcount_probe": 0}')))
+        before = sys.getrefcount(key)
+        for _ in range(1000):
+            esjson.loads('{"refcount_probe": 0}')
+        assert sys.getrefcount(key) == before
+        esjson.set_key_cache(False)
+        assert not esjson.get_key_cache()
+        c = esjson.loads('{"some_key": 3}')
+        d = esjson.loads('{"some_key": 4}')
+        assert next(iter(c)) is not next(iter(d))
+        assert next(iter(c)) == "some_key"
+    finally:
+        esjson.set_key_cache(old)

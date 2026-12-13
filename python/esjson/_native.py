@@ -299,6 +299,15 @@ def _load():
     lib.esjson_py_get_max_depth.restype = c_size_t
     funcs["set_max_depth"] = lib.esjson_py_set_max_depth
     funcs["get_max_depth"] = lib.esjson_py_get_max_depth
+    lib.esjson_py_clear_key_cache.argtypes = []
+    lib.esjson_py_clear_key_cache.restype = None
+    lib.esjson_py_set_key_cache.argtypes = [ctypes.c_bool]
+    lib.esjson_py_set_key_cache.restype = None
+    lib.esjson_py_get_key_cache.argtypes = []
+    lib.esjson_py_get_key_cache.restype = ctypes.c_bool
+    funcs["clear_key_cache"] = lib.esjson_py_clear_key_cache
+    funcs["set_key_cache"] = lib.esjson_py_set_key_cache
+    funcs["get_key_cache"] = lib.esjson_py_get_key_cache
     lib.esjson_py_entry_points.argtypes = [py_object]
     lib.esjson_py_entry_points.restype = py_object
     funcs["entry_points"] = lib.esjson_py_entry_points

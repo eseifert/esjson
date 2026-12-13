@@ -207,6 +207,15 @@ unsafe impl Send for Api {}
 
 static API: AtomicPtr<Api> = AtomicPtr::new(ptr::null_mut());
 
+/// Incremented by every successful `esjson_py_init`; caches tag their
+/// entries with it so that objects of an earlier interpreter are never used.
+static GENERATION: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// The current interpreter generation (see [`GENERATION`]).
+pub fn generation() -> u32 {
+    GENERATION.load(Ordering::Acquire)
+}
+
 /// Maximum nesting depth for the Python entry points.
 pub static MAX_DEPTH: AtomicUsize = AtomicUsize::new(esjson_core::parse::DEFAULT_MAX_DEPTH);
 
@@ -247,6 +256,7 @@ pub unsafe extern "C" fn esjson_py_init(raw: *const RawApi, size: usize) -> c_in
         // Leak deliberately: readers may still hold a reference to an older
         // table (re-initialisation after `importlib.reload`).
         let p = Box::into_raw(Box::new(api));
+        GENERATION.fetch_add(1, Ordering::AcqRel);
         API.store(p, Ordering::Release);
         0
     });
