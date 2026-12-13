@@ -185,6 +185,29 @@ def test_process_wide_key_cache():
         esjson.set_key_cache(old)
 
 
+def test_key_cache_collisions_never_confuse_keys():
+    # These keys have the same 64-bit hash in esjson's key caches (the second
+    # half differs by 0x01 per byte, which the hash rotates onto a case flip
+    # in the first half). A cache that trusted the hash would return the
+    # first key for the second, the key confusion reported in other
+    # libraries (orjson, Trail of Bits, 2026-12-10). Hits must compare bytes.
+    first, second = "aaaaaaaabbbbbbbb", "AAAAAAAAcccccccc"
+    old = esjson.get_key_cache()
+    try:
+        for enabled in (True, False):
+            esjson.set_key_cache(enabled)
+            # Across calls (the process-wide cache) ...
+            assert esjson.loads(b'{"%s": false}' % first.encode()) == {first: False}
+            assert esjson.loads(b'{"%s": true}' % second.encode()) == {second: True}
+            assert esjson.loads('{"%s": 1}' % second) == {second: 1}
+            # ... and within one document (the per-call cache).
+            doc = '{"%s": 1, "%s": 2, "%s": 3}' % (first, second, first)
+            assert esjson.loads(doc) == json.loads(doc) == {first: 3, second: 2}
+            assert esjson.loads(doc.encode()) == {first: 3, second: 2}
+    finally:
+        esjson.set_key_cache(old)
+
+
 @pytest.mark.skipif(not esjson.NATIVE, reason="native backend")
 def test_fast_path_layouts_verified_and_switchable():
     from esjson import _native as n
