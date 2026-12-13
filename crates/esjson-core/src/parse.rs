@@ -179,6 +179,28 @@ fn is_ws(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\n' | b'\r')
 }
 
+/// The value of the eight ASCII digits at `b[i..i + 8]`, if they are all
+/// digits (SWAR, as in fast_float: one load, a few multiplications).
+#[inline(always)]
+fn eight_digits(b: &[u8], i: usize) -> Option<u64> {
+    let chunk = b.get(i..i + 8)?;
+    let mut w = [0u8; 8];
+    w.copy_from_slice(chunk);
+    let v = u64::from_le_bytes(w);
+    // Every byte in 0x30..=0x39?
+    if (v & 0xF0F0_F0F0_F0F0_F0F0) | (((v.wrapping_add(0x0606_0606_0606_0606)) & 0xF0F0_F0F0_F0F0_F0F0) >> 4)
+        != 0x3333_3333_3333_3333
+    {
+        return None;
+    }
+    let mut v = v - 0x3030_3030_3030_3030;
+    v = v * 10 + (v >> 8);
+    v = ((v & 0x0000_00FF_0000_00FF).wrapping_mul(100 + (1_000_000 << 32))
+        + ((v >> 16) & 0x0000_00FF_0000_00FF).wrapping_mul(1 + (10_000 << 32)))
+        >> 32;
+    Some(v)
+}
+
 #[inline(always)]
 fn hex4(b: &[u8]) -> Option<u32> {
     let mut v = 0u32;
@@ -338,6 +360,12 @@ impl<'a> Parser<'a> {
         let int_start = i;
         match b[i] {
             b'1'..=b'9' => {
+                while sig + 8 <= 19 {
+                    let Some(v) = eight_digits(b, i) else { break };
+                    mant = mant * 100_000_000 + v;
+                    sig += 8;
+                    i += 8;
+                }
                 while i < n && b[i].is_ascii_digit() {
                     if sig < 19 {
                         mant = mant * 10 + (b[i] - b'0') as u64;
@@ -357,6 +385,15 @@ impl<'a> Parser<'a> {
         if i + 1 < n && b[i] == b'.' && b[i + 1].is_ascii_digit() {
             is_float = true;
             i += 1;
+            // Eight digits at a time once the significand has started (leading
+            // zeros are handled by the digit loop below).
+            while mant != 0 && sig + 8 <= 19 {
+                let Some(v) = eight_digits(b, i) else { break };
+                mant = mant * 100_000_000 + v;
+                sig += 8;
+                exp10 -= 8;
+                i += 8;
+            }
             while i < n && b[i].is_ascii_digit() {
                 let d = b[i] - b'0';
                 if mant == 0 && d == 0 {
@@ -622,6 +659,33 @@ pub fn validate_wtf8(input: &[u8]) -> Result<bool, usize> {
                 i += len;
             }
             if saw_surrogate { Ok(true) } else { Err(e.valid_up_to()) }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::eight_digits;
+
+    #[test]
+    fn eight_digit_swar() {
+        for s in ["00000000", "12345678", "99999999", "10000000", "00000001", "65613616"] {
+            assert_eq!(eight_digits(s.as_bytes(), 0), Some(s.parse().unwrap()), "{s}");
+        }
+        for s in ["1234567", "1234567a", "/2345678", ":2345678", "12345.78", "1234567~"] {
+            assert_eq!(eight_digits(s.as_bytes(), 0), None, "{s}");
+        }
+        let mut state = 12345u64;
+        for _ in 0..if cfg!(miri) { 100 } else { 100_000 } {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let v = state % 100_000_000;
+            let s = format!("{v:08}");
+            assert_eq!(eight_digits(s.as_bytes(), 0), Some(v));
+            let mut bad = s.into_bytes();
+            bad[(state >> 60) as usize % 8] = (state >> 40) as u8;
+            if !bad.iter().all(u8::is_ascii_digit) {
+                assert_eq!(eight_digits(&bad, 0), None);
+            }
         }
     }
 }
