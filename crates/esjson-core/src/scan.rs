@@ -171,13 +171,19 @@ pub fn escape_special(bytes: &[u8], mut i: usize, ascii_only: bool) -> usize {
 
 /// High bit set in the lanes of `w` that need escaping (lowest one exact):
 /// `"`, `\`, controls and, with `ascii_only`, DEL and non-ASCII bytes.
+///
+/// Per lane `b` (high bit ignored for now): `(b ^ c) - 1` has its high bit
+/// set if `b == c`, `b - 0x20` if `b < 0x20`, and `b + 1` if `b >= 0x7F`.
+/// Lanes at or above 0x80 set high bits in all three; they are masked out
+/// (`& !w`) or, with `ascii_only`, flagged anyway (`| w`). A borrow or carry
+/// into the next lane only starts in a lane that is flagged itself, so the
+/// lowest flagged lane is exact.
 #[inline(always)]
 fn escape_mask(w: u64, ascii_only: bool) -> u64 {
-    let mut m = eq_mask(w, b'"') | eq_mask(w, b'\\') | lt_mask(w, 0x20);
-    if ascii_only {
-        m |= w | eq_mask(w, 0x7F);
-    }
-    m & HI
+    let m = (w ^ (LO * b'"' as u64)).wrapping_sub(LO)
+        | (w ^ (LO * b'\\' as u64)).wrapping_sub(LO)
+        | w.wrapping_sub(LO * 0x20);
+    if ascii_only { (m | w.wrapping_add(LO) | w) & HI } else { m & !w & HI }
 }
 
 /// True if no byte of `s` (at most 32 bytes) needs escaping, see
@@ -295,6 +301,31 @@ mod tests {
                     }
                     if len <= 32 {
                         assert_eq!(short_needs_no_escape(&v, ascii), !v.iter().any(|&b| special(b, ascii)), "{v:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn escape_mask_lowest_lane_is_exact() {
+        // Every byte value in a lane after every byte value in a lower lane,
+        // all other lanes clean: the lowest flagged lane is the first byte
+        // that needs escaping. Bytes above the first special one may borrow
+        // or carry but never move the lowest flag.
+        let special = |b: u8, ascii: bool| b == b'"' || b == b'\\' || b < 0x20 || (ascii && b >= 0x7F);
+        let step = if cfg!(miri) { 37 } else { 1 };
+        for (lo, hi) in [(0usize, 1usize), (3, 4), (6, 7), (0, 7)] {
+            for a in (0..=255u8).step_by(step) {
+                for b in (0..=255u8).step_by(step) {
+                    let mut w = [b'a'; 8];
+                    w[lo] = a;
+                    w[hi] = b;
+                    for ascii in [false, true] {
+                        let want = w.iter().position(|&c| special(c, ascii));
+                        let m = escape_mask(u64::from_le_bytes(w), ascii);
+                        let got = (m != 0).then(|| first_lane(m));
+                        assert_eq!(got, want, "{w:?} {ascii}");
                     }
                 }
             }
