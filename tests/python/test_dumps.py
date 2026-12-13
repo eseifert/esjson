@@ -255,6 +255,21 @@ def test_mutation_during_dumps_is_safe():
     # the same as the stdlib's (both iterate with PyDict_Next).
     assert run(esjson.dumps) == run(json.dumps)
 
+    def run_nested(dumps):
+        # The inner list loses its last owner (and its items) while it is
+        # encoded: the encoder must hold its own reference and re-read sizes.
+        outer = [[1, object(), 2, [3, 4]], 5]
+
+        def evil4(o):
+            inner = outer[0]
+            outer.clear()
+            inner.clear()
+            return [inner, outer]
+
+        return outcome(dumps, outer, default=evil4)
+
+    assert run_nested(esjson.dumps) == run_nested(json.dumps)
+
 
 def test_dump_file():
     f = io.StringIO()

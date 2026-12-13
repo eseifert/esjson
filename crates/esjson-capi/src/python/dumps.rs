@@ -489,6 +489,9 @@ impl<'a> Encoder<'a> {
     fn seq(&mut self, o: Obj, exact: bool, is_list: bool) -> PyResult<()> {
         let a = self.a;
         let l = &a.layout;
+        if exact && is_list && l.has(LAYOUT_LIST) && a.flags & FLAG_FREE_THREADED == 0 {
+            return self.list_fast(o);
+        }
         // Subclasses are materialized through __iter__ (like PySequence_Fast);
         // exact lists/tuples are read in place: the caller keeps `o` alive.
         let materialized = if exact {
@@ -579,6 +582,67 @@ impl<'a> Encoder<'a> {
                     (a.tuple_get_item)(p, i)
                 }
             };
+            if r.is_null() {
+                result = Err(PyErrSet);
+                break;
+            }
+            if i > 0 {
+                self.separator();
+            }
+            let step = match self.try_inline(r) {
+                Ok(true) => Ok(()),
+                Ok(false) => {
+                    // SAFETY: owned before any Python code can run.
+                    let item = unsafe { PyRef::borrowed(a, r) };
+                    self.value_not_inline(item.as_ptr())
+                }
+                Err(e) => Err(e),
+            };
+            if let Err(e) = step {
+                self.note(o, Note::ListItem(i));
+                result = Err(e);
+                break;
+            }
+            i += 1;
+        }
+        self.level -= 1;
+        self.leave();
+        result?;
+        self.leave_marker(o, marker);
+        self.newline(self.level);
+        self.out.push(b']');
+        Ok(())
+    }
+
+    /// [`Self::seq`] for an exact list on a GIL build with a verified
+    /// layout (the common case): size and items are read in place, without
+    /// the variants of the general path.
+    fn list_fast(&mut self, o: Obj) -> PyResult<()> {
+        let a = self.a;
+        let l = &a.layout;
+        // SAFETY: exact list (caller) on a GIL build, verified layout.
+        let len = |o| unsafe { fast::list_len(l, o) };
+        if len(o) == 0 {
+            self.out.extend_from_slice(b"[]");
+            return Ok(());
+        }
+        self.enter()?;
+        let marker = match self.enter_marker(o) {
+            Ok(m) => m,
+            Err(e) => {
+                self.leave();
+                return Err(e);
+            }
+        };
+        self.out.push(b'[');
+        self.level += 1;
+        self.newline(self.level);
+        let mut i: Ssize = 0;
+        let mut result = Ok(());
+        // Re-read the size each step: default() may shrink the list.
+        while i < len(o) {
+            // SAFETY: index in range (size read just now); borrowed item.
+            let r = unsafe { fast::list_item(l, o, i) };
             if r.is_null() {
                 result = Err(PyErrSet);
                 break;
