@@ -416,17 +416,19 @@ impl<'a> Encoder<'a> {
         let a = self.a;
         // SAFETY: live object.
         let t = unsafe { type_of(a, o) };
-        if t == a.int_type {
-            return self.write_int(o);
-        }
-        if t == a.float_type {
-            return self.write_float(o);
-        }
+        // Containers first: exact ints and floats reach this point only when
+        // they are big or not finite.
         if t == a.list_type {
             return self.seq(o, true, true);
         }
         if t == a.dict_type {
             return self.dict(o, true);
+        }
+        if t == a.int_type {
+            return self.write_int(o);
+        }
+        if t == a.float_type {
+            return self.write_float(o);
         }
         if t == a.tuple_type {
             return self.seq(o, true, false);
