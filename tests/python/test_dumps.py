@@ -271,6 +271,54 @@ def test_mutation_during_dumps_is_safe():
     assert run_nested(esjson.dumps) == run_nested(json.dumps)
 
 
+def test_dict_tables(check_dumps):
+    # Dict tables of every shape: str-only and general keys, deleted
+    # entries, two-byte indices, split tables (an instance __dict__).
+    holes = {str(i): i for i in range(50)}
+    for k in ("0", "7", "49"):
+        del holes[k]
+    general = {i: str(i) for i in range(300)}
+    del general[150]
+    general["s"] = None
+
+    class Obj:
+        pass
+
+    inst = Obj()
+    inst.a, inst.b = 1, [2]
+    for d in (holes, general, {str(i): i for i in range(1000)}, inst.__dict__, dict.fromkeys("abc")):
+        check_dumps(d)
+        check_dumps(d, sort_keys=True)
+        check_dumps([d, d], check_circular=False)
+
+
+def test_dict_resized_during_dumps():
+    # default() resizes the dict being encoded (a new keys object) or makes a
+    # split table combined: the result matches the stdlib, which iterates
+    # with PyDict_Next (or a snapshot of the items) as well.
+    def run(dumps, make):
+        d = make()
+
+        def grow(o):
+            for i in range(200):
+                d[f"new{i}"] = i
+            del d["a"]
+            return "x"
+
+        return outcome(dumps, d, default=grow)
+
+    class Obj:
+        pass
+
+    def split():
+        o = Obj()
+        o.a, o.b, o.c = 1, object(), 3
+        return o.__dict__
+
+    for make in (lambda: {"a": 1, "b": object(), "c": 3}, lambda: {1: object(), "a": 2, "c": 3}, split):
+        assert run(esjson.dumps, make) == run(json.dumps, make)
+
+
 def test_dump_file():
     f = io.StringIO()
     esjson.dump({"a": [1, 2]}, f, indent=1)
