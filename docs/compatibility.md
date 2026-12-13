@@ -23,6 +23,8 @@ Verified by the differential test-suite (`tests/python`) on every version above,
 * `dumps`/`dump`: byte-identical output for every combination of `skipkeys`, `ensure_ascii`, `check_circular`, `allow_nan`, `indent` (int or str), `separators`, `default` and `sort_keys`; float `repr`; subclasses of `str`/`int`/`float` (enums included, encoded by value), `list`/`tuple` subclasses (iterated via `__iter__`), `dict` subclasses (via `items()`), non-str keys, circular-reference detection, the exceptions and their messages, and `__notes__` on 3.14+.
 * `cls=` with a `JSONEncoder` subclass that overrides `default` (or sets options in `__init__`) runs natively; subclasses that override `encode`/`iterencode`, and decoders that override `decode`/`raw_decode` or `scan_once`, are delegated to the stdlib implementation unchanged.
 
+In addition, CPython's own `test_json` suite passes with esjson in place of the C implementation on every version above, including the free-threaded builds; run it with `python tests/cpython/run_test_json.py` (it downloads the suite for the running interpreter's version).
+
 You can check the matrix against other libraries yourself with `python bench/compat_matrix.py`.
 
 ## Deliberate differences

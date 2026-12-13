@@ -53,7 +53,7 @@ esjson accepts exactly what `json.loads` accepts and produces exactly what `json
 * `cargo test` (core and C API), Miri on the core in CI.
 * C API tests compiled with AddressSanitizer and UndefinedBehaviorSanitizer (`tests/c/run.sh`).
 * Fuzzing with cargo-fuzz/libFuzzer (`fuzz/`): parser (with every option combination), serialize→parse fixed points, streaming writer state machine, float formatting/parsing against std. CI runs a smoke pass on every change.
-* Python tests on CPython 3.10–3.15 including free-threaded builds, on Linux, macOS and Windows.
+* Python tests on CPython 3.10–3.15 including free-threaded builds, on Linux, macOS and Windows, plus CPython's own `test_json` suite run against esjson (`tests/cpython/run_test_json.py`).
 
 ### Library loading
 
