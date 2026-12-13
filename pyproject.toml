@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "esjson"
 version = "0.1.0"
 description = "Fast, memory-safe drop-in replacement for Python's json module: same API and byte-identical output, Rust core, CPython 3.10-3.15 incl. free-threaded"
-readme = "README.md"
+dynamic = ["readme"]  # setup.py: README.md with absolute links for PyPI
 license = "MIT OR Apache-2.0"
 license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
 requires-python = ">=3.10"

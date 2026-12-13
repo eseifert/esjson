@@ -11,6 +11,7 @@ Environment variables:
 """
 
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -25,6 +26,20 @@ except ImportError:  # setuptools < 70
     from wheel.bdist_wheel import bdist_wheel
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
+REPOSITORY = "https://github.com/eseifert/esjson"
+
+
+def long_description() -> str:
+    """README.md with repository-relative links made absolute.
+
+    PyPI shows the README as the project page but cannot resolve relative
+    links. They point at the release tag, so the page matches the release.
+    """
+    with open(os.path.join(ROOT, "pyproject.toml"), encoding="utf-8") as f:
+        version = re.search(r'^version = "([^"]+)"', f.read(), re.MULTILINE).group(1)
+    with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as f:
+        text = f.read()
+    return re.sub(r"\]\((?![a-z]+:|#)([^)\s]+)\)", rf"]({REPOSITORY}/blob/v{version}/\1)", text)
 
 
 def library_name() -> str:
@@ -72,4 +87,9 @@ class BinaryDistribution(Distribution):
         return True
 
 
-setup(distclass=BinaryDistribution, cmdclass={"build_py": BuildPyWithRust, "bdist_wheel": PlatformWheel})
+setup(
+    long_description=long_description(),
+    long_description_content_type="text/markdown",
+    distclass=BinaryDistribution,
+    cmdclass={"build_py": BuildPyWithRust, "bdist_wheel": PlatformWheel},
+)
