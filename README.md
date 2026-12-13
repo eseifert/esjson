@@ -47,23 +47,23 @@ Throughput (MB/s of JSON text; `small`: time per call) and speed-up over the sta
 
 | library | twitter | citm_catalog | canada | records | unicode | small |
 |---|---:|---:|---:|---:|---:|---:|
-| json | 119 (1.0×) | 132 (1.0×) | 38 (1.0×) | 55 (1.0×) | 260 (1.0×) | 4,316 ns (1.0×) |
-| esjson | 224 (1.9×) | 271 (2.1×) | 138 (3.6×) | 110 (2.0×) | 456 (1.8×) | 1,768 ns (2.4×) |
-| orjson | 246 (2.1×) | 236 (1.8×) | 162 (4.3×) | 107 (1.9×) | 93 (0.4×) | 1,203 ns (3.6×) |
-| msgspec | 202 (1.7×) | 190 (1.4×) | 137 (3.6×) | 122 (2.2×) | 107 (0.4×) | 1,115 ns (3.9×) |
-| fastsimdjson | 276 (2.3×) | 262 (2.0×) | 195 (5.1×) | 184 (3.3×) | 148 (0.6×) | 1,020 ns (4.2×) |
-| ssrjson | 290 (2.4×) | 307 (2.3×) | 155 (4.1×) | 123 (2.2×) | 676 (2.6×) | 887 ns (4.9×) |
+| json | 119 (1.0×) | 132 (1.0×) | 38 (1.0×) | 52 (1.0×) | 241 (1.0×) | 4,410 ns (1.0×) |
+| esjson | 228 (1.9×) | 262 (2.0×) | 149 (3.9×) | 106 (2.0×) | 413 (1.7×) | 1,736 ns (2.5×) |
+| orjson | 244 (2.1×) | 232 (1.8×) | 160 (4.2×) | 104 (2.0×) | 88 (0.4×) | 1,191 ns (3.7×) |
+| msgspec | 200 (1.7×) | 190 (1.4×) | 137 (3.6×) | 121 (2.3×) | 105 (0.4×) | 1,114 ns (4.0×) |
+| fastsimdjson | 274 (2.3×) | 258 (1.9×) | 193 (5.1×) | 179 (3.4×) | 146 (0.6×) | 1,029 ns (4.3×) |
+| ssrjson | 293 (2.5×) | 308 (2.3×) | 149 (3.9×) | 125 (2.4×) | 670 (2.8×) | 857 ns (5.1×) |
 
 **`dumps()` → `str`** — MB/s of JSON text (small.json: time per call), speed-up vs `json`
 
 | library | twitter | citm_catalog | canada | records | unicode | small |
 |---|---:|---:|---:|---:|---:|---:|
-| json | 201 (1.0×) | 226 (1.0×) | 24 (1.0×) | 58 (1.0×) | 148 (1.0×) | 5,720 ns (1.0×) |
-| esjson | 702 (3.5×) | 827 (3.7×) | 287 (11.9×) | 282 (4.9×) | 280 (1.9×) | 831 ns (6.9×) |
-| fastsimdjson | 781 (3.9×) | 891 (3.9×) | 361 (15.0×) | 356 (6.1×) | 303 (2.1×) | 783 ns (7.3×) |
-| ssrjson | 477 (2.4×) | 1,772 (7.8×) | 480 (19.9×) | 471 (8.1×) | 662 (4.5×) | 453 ns (12.6×) |
+| json | 199 (1.0×) | 227 (1.0×) | 24 (1.0×) | 57 (1.0×) | 146 (1.0×) | 5,738 ns (1.0×) |
+| esjson | 760 (3.8×) | 955 (4.2×) | 299 (12.5×) | 317 (5.5×) | 295 (2.0×) | 737 ns (7.8×) |
+| fastsimdjson | 776 (3.9×) | 892 (3.9×) | 354 (14.8×) | 353 (6.1×) | 302 (2.1×) | 780 ns (7.4×) |
+| ssrjson | 471 (2.4×) | 1,766 (7.8×) | 439 (18.3×) | 470 (8.2×) | 648 (4.4×) | 452 ns (12.7×) |
 
-orjson and msgspec only serialize to `bytes`; the `bytes` comparison is in [docs/benchmarks.md](docs/benchmarks.md#results), and the [comparison below](#comparison-with-other-libraries) shows which libraries produce the same output as `json`. esjson is 1.9–3.6× faster than `json` at decoding and 3.5–12× faster at encoding typical documents while producing identical results. Its `dumps()` is among the three fastest tools that produce a `str` in every benchmark; its `loads(str)` is the second fastest on `citm_catalog` and on mostly non-ASCII text, which it parses in the `str`'s own representation; and it is the fastest at serializing mostly non-ASCII text to `bytes`. The specialized libraries are still faster at decoding (up to 1.8×) and at encoding ASCII-heavy data to `bytes` (1.3–2.4×), which is where the [planned optimizations](docs/benchmarks.md#planned-optimizations) go. The one case slower than `json` is decoding mostly non-ASCII text from `bytes` (0.92×).
+orjson and msgspec only serialize to `bytes`; the `bytes` comparison is in [docs/benchmarks.md](docs/benchmarks.md#results), and the [comparison below](#comparison-with-other-libraries) shows which libraries produce the same output as `json`. esjson is 1.9–3.9× faster than `json` at decoding and 3.8–13× faster at encoding typical documents while producing identical results. Its `dumps()` is among the three fastest tools that produce a `str` in every benchmark (second on `twitter`, `citm_catalog` and small documents); its `loads(str)` is the second fastest on `citm_catalog` and on mostly non-ASCII text, which it parses in the `str`'s own representation; and it is the fastest at serializing mostly non-ASCII text to `bytes`. The specialized libraries are still faster at decoding (up to 1.8×) and at encoding ASCII-heavy data to `bytes` (1.1–2.1×), which is where the [planned optimizations](docs/benchmarks.md#planned-optimizations) go. The one case slower than `json` is decoding mostly non-ASCII text from `bytes` (0.93×).
 
 ## Comparison with other libraries
 

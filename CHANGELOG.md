@@ -6,7 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
-- `dumps`/`dumpb`: dict keys, integers and string checks need fewer instructions (12–15% fewer on twitter, citm_catalog and records).
+- `dumps`/`dumpb` are 8–15% faster on typical documents: short keys with both separators at once, faster integers, escape checks and lists.
 
 ## [0.1.0] - 2026-12-13
 
