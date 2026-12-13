@@ -1,6 +1,8 @@
-# esjson
+# esjson — fast, memory-safe JSON for Python
 
-**A fast, memory-safe drop-in replacement for Python's `json` module.**
+[![CI](https://github.com/eseifert/esjson/actions/workflows/ci.yml/badge.svg)](https://github.com/eseifert/esjson/actions/workflows/ci.yml) [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license) ![Python 3.10–3.15](https://img.shields.io/badge/python-3.10%E2%80%933.15%20%7C%20free--threaded-blue) ![Rust core](https://img.shields.io/badge/core-Rust%2C%20no%20unsafe-orange)
+
+**esjson is a fast, memory-safe drop-in replacement for Python's standard `json` module**: the same `loads`, `dumps`, `load` and `dump` API with byte-identical output and the same exceptions, powered by a Rust JSON parser and serializer. It is 1.6–9× faster than `json`, runs on CPython 3.10–3.15 including free-threaded builds, and is built for untrusted input — an alternative to orjson, ujson or simplejson when you need full `json` compatibility.
 
 ```python
 import esjson as json          # that's it
