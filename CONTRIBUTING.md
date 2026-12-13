@@ -24,6 +24,7 @@ cargo +nightly miri test -p esjson-core
 tests/c/run.sh                              # C API under ASan + UBSan
 scripts/check_prose.py                      # docs style
 scripts/release.py check                    # version strings agree
+uvx zizmor --persona=pedantic .github/      # GitHub Actions security (set GH_TOKEN for online audits)
 python -m pytest                            # differential tests vs. the stdlib
 python tests/cpython/run_test_json.py       # CPython's own test_json suite against esjson
 (cd fuzz && cargo +nightly fuzz run parse -- -max_total_time=60)
@@ -38,6 +39,7 @@ Run the Python tests on several interpreters when you touch behaviour that diffe
 * **Performance claims need numbers**: run `bench/run.py` (or `bench/perf_stat.sh` for instruction counts) before and after, and quote them in the pull request.
 * **Docs travel with code**: update `README.md`, `docs/` and `CHANGELOG.md` in the same commit as the change they describe.
 * **One line per paragraph**: in Markdown files and commit message bodies, write every paragraph and list item as a single line (no hard wrapping); `scripts/check_prose.py --fix` reformats files and CI checks them.
+* **Hardened workflows**: changes to `.github/` must pass zizmor without findings; pin actions to commit SHAs with a matching version comment and grant jobs only the permissions they need.
 * **Short changelog entries**: every `CHANGELOG.md` entry is shorter than 200 characters; split larger changes into several entries.
 
 ## Commits and pull requests
