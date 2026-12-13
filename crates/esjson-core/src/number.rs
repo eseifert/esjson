@@ -231,6 +231,7 @@ pub fn shortest_decimal(bits: u64) -> (u64, i32) {
     let cbr = 4 * c + 2;
     let k = if lower_closer { floor_log10_three_quarters_pow2(q) } else { floor_log10_pow2(q) };
     let h = q + floor_log2_pow10(-k) + 1; // 1..=4 (checked by the generator)
+    debug_assert!((POW10_MIN..=POW10_MAX).contains(&-k));
     let g = POW10_128[(-k - POW10_MIN) as usize];
     let vbl = round_to_odd(g, cbl << h);
     let vb = round_to_odd(g, cb << h);
