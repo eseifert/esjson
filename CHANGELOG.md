@@ -1,0 +1,18 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+### Added
+
+- `esjson-core`: memory-safe JSON parser and serializer in Rust with `#![forbid(unsafe_code)]` and stdlib-compatible grammar and errors.
+- `esjson-core`: iterative parser with a nesting limit (default 1024), so hostile input cannot overflow the stack.
+- `esjson-core`: Eisel–Lemire float parsing and Ryu-based float formatting identical to Python's `repr`.
+- `esjson-core`: compact index-addressed DOM and a streaming writer that can only emit well-formed JSON.
+- `libesjson` C API (`esjson.h`): parse, validate, bounds-checked node access, serialize, streaming writer.
+- Python package `esjson`: drop-in replacement for `json` with identical output, exceptions and keyword arguments.
+- Python package: one `py3-none` wheel per platform for CPython 3.10–3.15, including free-threaded builds.
+- Python extensions: `dumpb()`, `get_max_depth()`/`set_max_depth()`, `patch_stdlib()`, `NATIVE`.
+- Differential tests against the stdlib, C API tests under ASan/UBSan and cargo-fuzz targets.
+- Reproducible benchmarks (throughput and peak memory) and a drop-in compatibility matrix.
