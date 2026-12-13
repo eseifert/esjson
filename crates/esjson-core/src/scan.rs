@@ -74,6 +74,71 @@ pub fn string_special(bytes: &[u8], mut i: usize, stop_on_control: bool) -> usiz
     n
 }
 
+/// [`string_special`] for UCS-2 code units (four per 64-bit word).
+#[inline]
+pub fn string_special_u16(units: &[u16], mut i: usize, stop_on_control: bool) -> usize {
+    const LO: u64 = 0x0001_0001_0001_0001;
+    const HI: u64 = 0x8000_8000_8000_8000;
+    let n = units.len();
+    let eq = |w: u64, c: u16| {
+        let x = w ^ (LO * c as u64);
+        x.wrapping_sub(LO) & !x
+    };
+    while i + 4 <= n {
+        let c = &units[i..i + 4];
+        let w = u64::from(c[0]) | u64::from(c[1]) << 16 | u64::from(c[2]) << 32 | u64::from(c[3]) << 48;
+        let mut m = eq(w, b'"' as u16) | eq(w, b'\\' as u16);
+        if stop_on_control {
+            m |= w.wrapping_sub(LO * 0x20) & !w;
+        }
+        m &= HI;
+        if m != 0 {
+            return i + (m.trailing_zeros() / 16) as usize;
+        }
+        i += 4;
+    }
+    while i < n {
+        let u = units[i];
+        if u == b'"' as u16 || u == b'\\' as u16 || (stop_on_control && u < 0x20) {
+            return i;
+        }
+        i += 1;
+    }
+    n
+}
+
+/// [`string_special`] for UCS-4 code units (two per 64-bit word).
+#[inline]
+pub fn string_special_u32(units: &[u32], mut i: usize, stop_on_control: bool) -> usize {
+    const LO: u64 = 0x0000_0001_0000_0001;
+    const HI: u64 = 0x8000_0000_8000_0000;
+    let n = units.len();
+    let eq = |w: u64, c: u32| {
+        let x = w ^ (LO * c as u64);
+        x.wrapping_sub(LO) & !x
+    };
+    while i + 2 <= n {
+        let w = u64::from(units[i]) | u64::from(units[i + 1]) << 32;
+        let mut m = eq(w, b'"' as u32) | eq(w, b'\\' as u32);
+        if stop_on_control {
+            m |= w.wrapping_sub(LO * 0x20) & !w;
+        }
+        m &= HI;
+        if m != 0 {
+            return i + (m.trailing_zeros() / 32) as usize;
+        }
+        i += 2;
+    }
+    while i < n {
+        let u = units[i];
+        if u == b'"' as u32 || u == b'\\' as u32 || (stop_on_control && u < 0x20) {
+            return i;
+        }
+        i += 1;
+    }
+    n
+}
+
 /// Index of the first byte that needs escaping in JSON output: `"`, `\`,
 /// controls, and (when `ascii_only`) DEL and every non-ASCII byte.
 #[inline(always)]
@@ -131,6 +196,40 @@ mod tests {
             .iter()
             .position(|&c| c == b'"' || c == b'\\' || c < 0x20 || (ascii && c >= 0x7F))
             .map_or(b.len(), |p| p + i)
+    }
+
+    #[test]
+    fn wide_scans_match_naive() {
+        let mut state = 0x0bad_c0de_1234_5678u64;
+        let alphabet: [u32; 12] =
+            [b'a' as u32, b'"' as u32, b'\\' as u32, 0, 0x1f, 0x20, 0x7f, 0x80, 0xff, 0x2022, 0xD800, 0x1F600];
+        let rounds = if cfg!(miri) { 2 } else { 200 };
+        for len in 0..24 {
+            for _ in 0..rounds {
+                let v: Vec<u32> = (0..len)
+                    .map(|_| {
+                        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                        let r = (state >> 33) as usize;
+                        if r % 3 == 0 { alphabet[r % alphabet.len()] } else { b'a' as u32 + (r % 26) as u32 }
+                    })
+                    .collect();
+                let v16: Vec<u16> = v.iter().map(|&c| c as u16).collect();
+                for start in 0..=len {
+                    for ctl in [false, true] {
+                        let naive32 = v[start..]
+                            .iter()
+                            .position(|&c| c == b'"' as u32 || c == b'\\' as u32 || (ctl && c < 0x20))
+                            .map_or(len, |p| p + start);
+                        assert_eq!(string_special_u32(&v, start, ctl), naive32, "{v:?} {start}");
+                        let naive16 = v16[start..]
+                            .iter()
+                            .position(|&c| c == b'"' as u16 || c == b'\\' as u16 || (ctl && c < 0x20))
+                            .map_or(len, |p| p + start);
+                        assert_eq!(string_special_u16(&v16, start, ctl), naive16, "{v16:?} {start}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
