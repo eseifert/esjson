@@ -23,6 +23,7 @@ cargo test --workspace
 cargo +nightly miri test -p esjson-core
 tests/c/run.sh                              # C API under ASan + UBSan
 scripts/check_prose.py                      # docs style
+scripts/release.py check                    # version strings agree
 python -m pytest                            # differential tests vs. the stdlib
 python tests/cpython/run_test_json.py       # CPython's own test_json suite against esjson
 (cd fuzz && cargo +nightly fuzz run parse -- -max_total_time=60)
@@ -44,5 +45,7 @@ Run the Python tests on several interpreters when you touch behaviour that diffe
 * Keep commits small and focused, so that each can be reviewed on its own; every commit should build and pass the tests.
 * Commit messages: an imperative summary line (≤ 72 characters, e.g. `dumps: write exact scalars from borrowed references`), a blank line, and a body explaining *why*.
 * Pull requests describe the change, its compatibility and security impact, and the benchmark results if performance is affected.
+
+Releases are made by maintainers with a signed tag; see [docs/releasing.md](docs/releasing.md).
 
 By contributing you agree that your contributions are licensed under the terms of both the MIT and the Apache-2.0 license, like the project.

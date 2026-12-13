@@ -64,7 +64,7 @@ esjson accepts exactly what `json.loads` accepts and produces exactly what `json
 
 * Rust dependencies: none at runtime. The tests use `ryu` (by the serde maintainer) as the reference for float formatting. `cargo-deny` checks licenses, advisories and sources in CI; `Cargo.lock` is committed and builds use `--locked`.
 * GitHub Actions are pinned to commit SHAs; Dependabot keeps them current.
-* Releases are published with PyPI trusted publishing (OIDC, no API tokens) and attestations.
+* Releases are built and published only by CI, from a tag whose signature GitHub verified ([releasing.md](releasing.md)). PyPI and crates.io uploads use trusted publishing (OIDC, no stored API tokens); PyPI uploads carry attestations. Only the first crates.io upload (0.1.0), which had to create the crates, used a short-lived scoped token.
 * Before anything is published, every wheel is checked for its shared library and CPU architecture (`scripts/check_wheel.py`) and tested after installation on the oldest, newest and free-threaded CPython of each platform.
 * Benchmark-only Python dependencies are pinned with hashes (`bench/requirements.txt`) and never installed with esjson.
 
