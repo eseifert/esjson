@@ -1,0 +1,627 @@
+//! The JSON parser.
+//!
+//! * Iterative (an explicit stack instead of recursion), so hostile nesting
+//!   can never overflow the native stack; depth is capped by
+//!   [`ParseOptions::max_depth`].
+//! * Generic over a [`Sink`] that builds the values, so the same audited
+//!   grammar code drives both the C DOM and the Python object builder.
+//! * Accepts exactly what CPython's `json` module accepts (including its
+//!   `NaN`/`Infinity` extensions and lone surrogates, both configurable) and
+//!   reports errors at the same positions with the same messages.
+
+use crate::error::{Error, ErrorCode, ParseError};
+pub use crate::number::FloatLit;
+use crate::scan;
+
+/// Parser configuration.
+#[derive(Clone, Copy, Debug)]
+pub struct ParseOptions {
+    /// Maximum nesting depth of arrays/objects. Exceeding it is an error
+    /// (`ErrorCode::DepthLimit`), never a crash.
+    pub max_depth: usize,
+    /// Accept the non-standard literals `NaN`, `Infinity`, `-Infinity`
+    /// (stdlib `json` does by default).
+    pub allow_nan: bool,
+    /// Reject raw control characters inside strings (stdlib `strict=True`).
+    pub strict_strings: bool,
+    /// The input may contain UTF-8 encoded surrogates (WTF-8). Every string is
+    /// then reported to the sink as possibly containing surrogates.
+    pub input_is_wtf8: bool,
+}
+
+impl Default for ParseOptions {
+    fn default() -> Self {
+        ParseOptions { max_depth: DEFAULT_MAX_DEPTH, allow_nan: true, strict_strings: true, input_is_wtf8: false }
+    }
+}
+
+/// Default maximum nesting depth (same as simdjson and orjson).
+pub const DEFAULT_MAX_DEPTH: usize = 1024;
+
+/// One of the non-standard constants accepted when `allow_nan` is set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Constant {
+    /// `NaN`
+    NaN,
+    /// `Infinity`
+    Infinity,
+    /// `-Infinity`
+    NegInfinity,
+}
+
+impl Constant {
+    /// The literal text.
+    pub const fn text(self) -> &'static str {
+        match self {
+            Constant::NaN => "NaN",
+            Constant::Infinity => "Infinity",
+            Constant::NegInfinity => "-Infinity",
+        }
+    }
+    /// The float value.
+    pub const fn value(self) -> f64 {
+        match self {
+            Constant::NaN => f64::NAN,
+            Constant::Infinity => f64::INFINITY,
+            Constant::NegInfinity => f64::NEG_INFINITY,
+        }
+    }
+}
+
+/// Receives the values found by the parser and builds the host
+/// representation. Containers are built incrementally: `begin_*`, then one
+/// `*_push`/`object_insert` per member, then `end_*`.
+///
+/// Strings are passed as bytes. They are valid UTF-8 if the input was
+/// (the parser only splits at ASCII delimiters), except when `wtf8` is true:
+/// then they may contain UTF-8 encoded surrogate code points (from `\uD800`
+/// style escapes, or from WTF-8 input).
+pub trait Sink {
+    /// A finished value.
+    type Value;
+    /// An array under construction.
+    type Array;
+    /// An object under construction.
+    type Object;
+    /// An object key.
+    type Key;
+    /// Host error.
+    type Error;
+
+    /// `null`
+    fn null(&mut self) -> Result<Self::Value, Self::Error>;
+    /// `true` / `false`
+    fn boolean(&mut self, v: bool) -> Result<Self::Value, Self::Error>;
+    /// An integer literal. `value` is set when it fits in an `i64` (at most
+    /// 18 digits); `raw` is always the literal text.
+    fn integer(&mut self, raw: &[u8], value: Option<i64>) -> Result<Self::Value, Self::Error>;
+    /// A literal with a fraction and/or exponent (`lit.value()` converts it,
+    /// `lit.raw` is the text).
+    fn float(&mut self, lit: &FloatLit<'_>) -> Result<Self::Value, Self::Error>;
+    /// `NaN`, `Infinity`, `-Infinity`.
+    fn constant(&mut self, c: Constant) -> Result<Self::Value, Self::Error>;
+    /// A string value. `pos` is the offset of its opening quote.
+    fn string(&mut self, s: &[u8], wtf8: bool, pos: usize) -> Result<Self::Value, Self::Error>;
+    /// An object key. `pos` is the offset of its opening quote.
+    fn key(&mut self, s: &[u8], wtf8: bool, pos: usize) -> Result<Self::Key, Self::Error>;
+    /// `[`
+    fn begin_array(&mut self) -> Result<Self::Array, Self::Error>;
+    /// An array element.
+    fn array_push(&mut self, array: &mut Self::Array, v: Self::Value) -> Result<(), Self::Error>;
+    /// `]`
+    fn end_array(&mut self, array: Self::Array) -> Result<Self::Value, Self::Error>;
+    /// `{`
+    fn begin_object(&mut self) -> Result<Self::Object, Self::Error>;
+    /// An object member.
+    fn object_insert(&mut self, object: &mut Self::Object, k: Self::Key, v: Self::Value) -> Result<(), Self::Error>;
+    /// `}`
+    fn end_object(&mut self, object: Self::Object) -> Result<Self::Value, Self::Error>;
+}
+
+enum Frame<S: Sink> {
+    Array(S::Array),
+    Object(S::Object, Option<S::Key>),
+}
+
+/// Parses a complete document: optional whitespace, one value, optional
+/// whitespace, end of input.
+pub fn parse<S: Sink>(input: &[u8], opts: &ParseOptions, sink: &mut S) -> Result<S::Value, Error<S::Error>> {
+    let mut p = Parser::new(input, opts);
+    p.skip_ws();
+    let v = p.value(sink)?;
+    p.skip_ws();
+    if p.pos != input.len() {
+        return Err(Error::Parse(ParseError::new(ErrorCode::ExtraData, p.pos)));
+    }
+    Ok(v)
+}
+
+/// Parses one value starting exactly at `start` (no leading whitespace is
+/// skipped, like `json.JSONDecoder.raw_decode`) and returns it with the
+/// offset just past it.
+pub fn parse_prefix<S: Sink>(
+    input: &[u8],
+    start: usize,
+    opts: &ParseOptions,
+    sink: &mut S,
+) -> Result<(S::Value, usize), Error<S::Error>> {
+    let mut p = Parser::new(input, opts);
+    p.pos = start.min(input.len());
+    let v = p.value(sink)?;
+    Ok((v, p.pos))
+}
+
+struct NumTok {
+    start: usize,
+    end: usize,
+    is_float: bool,
+    small: Option<i64>,
+    mant: u64,
+    exp10: i64,
+    exact: bool,
+    neg: bool,
+}
+
+enum StrLoc {
+    Input(usize, usize),
+    Scratch,
+}
+
+struct Parser<'a> {
+    input: &'a [u8],
+    pos: usize,
+    opts: ParseOptions,
+    scratch: Vec<u8>,
+}
+
+#[inline(always)]
+fn is_ws(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | b'\r')
+}
+
+#[inline(always)]
+fn hex4(b: &[u8]) -> Option<u32> {
+    let mut v = 0u32;
+    for &c in b.get(..4)? {
+        let d = match c {
+            b'0'..=b'9' => c - b'0',
+            b'a'..=b'f' => c - b'a' + 10,
+            b'A'..=b'F' => c - b'A' + 10,
+            _ => return None,
+        };
+        v = (v << 4) | d as u32;
+    }
+    Some(v)
+}
+
+/// Appends code point `cp` (which may be a surrogate) in (WTF-)8 encoding.
+#[inline]
+fn push_code_point(out: &mut Vec<u8>, cp: u32) {
+    if cp < 0x80 {
+        out.push(cp as u8);
+    } else if cp < 0x800 {
+        out.extend_from_slice(&[0xC0 | (cp >> 6) as u8, 0x80 | (cp & 0x3F) as u8]);
+    } else if cp < 0x10000 {
+        out.extend_from_slice(&[0xE0 | (cp >> 12) as u8, 0x80 | ((cp >> 6) & 0x3F) as u8, 0x80 | (cp & 0x3F) as u8]);
+    } else {
+        out.extend_from_slice(&[
+            0xF0 | (cp >> 18) as u8,
+            0x80 | ((cp >> 12) & 0x3F) as u8,
+            0x80 | ((cp >> 6) & 0x3F) as u8,
+            0x80 | (cp & 0x3F) as u8,
+        ]);
+    }
+}
+
+impl<'a> Parser<'a> {
+    fn new(input: &'a [u8], opts: &ParseOptions) -> Self {
+        Parser { input, pos: 0, opts: *opts, scratch: Vec::new() }
+    }
+
+    #[inline(always)]
+    fn peek(&self) -> Option<u8> {
+        self.input.get(self.pos).copied()
+    }
+
+    #[inline(always)]
+    fn skip_ws(&mut self) {
+        while let Some(&b) = self.input.get(self.pos) {
+            if !is_ws(b) {
+                break;
+            }
+            self.pos += 1;
+        }
+    }
+
+    #[inline(always)]
+    fn err(code: ErrorCode, pos: usize) -> ParseError {
+        ParseError::new(code, pos)
+    }
+
+    #[inline(always)]
+    fn literal(&self, lit: &[u8]) -> bool {
+        self.input.get(self.pos..self.pos + lit.len()) == Some(lit)
+    }
+
+    /// Parses a string whose opening quote is at `self.pos`.
+    #[inline]
+    fn string(&mut self) -> Result<(StrLoc, bool), ParseError> {
+        let input = self.input;
+        let n = input.len();
+        let begin = self.pos;
+        let strict = self.opts.strict_strings;
+        let start = begin + 1;
+        let mut j = scan::string_special(input, start, strict);
+        if j < n && input[j] == b'"' {
+            self.pos = j + 1;
+            return Ok((StrLoc::Input(start, j), self.opts.input_is_wtf8));
+        }
+        // Slow path: escapes (or an error).
+        self.scratch.clear();
+        let mut wtf8 = self.opts.input_is_wtf8;
+        let mut chunk = start;
+        loop {
+            if j >= n {
+                return Err(Self::err(ErrorCode::UnterminatedString, begin));
+            }
+            let c = input[j];
+            if c == b'"' {
+                self.scratch.extend_from_slice(&input[chunk..j]);
+                self.pos = j + 1;
+                return Ok((StrLoc::Scratch, wtf8));
+            }
+            if c != b'\\' {
+                // Only reachable for control characters in strict mode.
+                return Err(Self::err(ErrorCode::InvalidControlChar, j));
+            }
+            self.scratch.extend_from_slice(&input[chunk..j]);
+            j += 1;
+            if j >= n {
+                return Err(Self::err(ErrorCode::UnterminatedString, begin));
+            }
+            let e = input[j];
+            j += 1;
+            let simple = match e {
+                b'"' => b'"',
+                b'\\' => b'\\',
+                b'/' => b'/',
+                b'b' => 0x08,
+                b'f' => 0x0C,
+                b'n' => b'\n',
+                b'r' => b'\r',
+                b't' => b'\t',
+                b'u' => 0,
+                _ => return Err(Self::err(ErrorCode::InvalidEscape, j - 2)),
+            };
+            if e != b'u' {
+                self.scratch.push(simple);
+            } else {
+                let u_pos = j - 1;
+                if j + 4 > n {
+                    return Err(Self::err(ErrorCode::InvalidUnicodeEscape, u_pos));
+                }
+                let mut cp = hex4(&input[j..]).ok_or(Self::err(ErrorCode::InvalidUnicodeEscape, u_pos))?;
+                j += 4;
+                if (0xD800..0xDC00).contains(&cp) && j + 6 < n && input[j] == b'\\' && input[j + 1] == b'u' {
+                    let lo = hex4(&input[j + 2..]).ok_or(Self::err(ErrorCode::InvalidUnicodeEscape, j + 1))?;
+                    if (0xDC00..0xE000).contains(&lo) {
+                        cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                        j += 6;
+                    }
+                }
+                if (0xD800..0xE000).contains(&cp) {
+                    wtf8 = true;
+                }
+                push_code_point(&mut self.scratch, cp);
+            }
+            chunk = j;
+            j = scan::string_special(input, j, strict);
+        }
+    }
+
+    fn number(&mut self) -> Result<NumTok, ParseError> {
+        let b = self.input;
+        let n = b.len();
+        let start = self.pos;
+        let mut i = start;
+        let neg = b[i] == b'-';
+        if neg {
+            i += 1;
+            if i >= n {
+                return Err(Self::err(ErrorCode::ExpectingValue, start));
+            }
+        }
+        // Significand accumulated over at most 19 significant digits.
+        let mut mant: u64 = 0;
+        let mut sig: u32 = 0;
+        let mut exact = true;
+        let int_start = i;
+        match b[i] {
+            b'1'..=b'9' => {
+                while i < n && b[i].is_ascii_digit() {
+                    if sig < 19 {
+                        mant = mant * 10 + (b[i] - b'0') as u64;
+                        sig += 1;
+                    } else {
+                        exact = false;
+                    }
+                    i += 1;
+                }
+            }
+            b'0' => i += 1,
+            _ => return Err(Self::err(ErrorCode::ExpectingValue, start)),
+        }
+        let int_digits = i - int_start;
+        let mut exp10: i64 = 0;
+        let mut is_float = false;
+        if i + 1 < n && b[i] == b'.' && b[i + 1].is_ascii_digit() {
+            is_float = true;
+            i += 1;
+            while i < n && b[i].is_ascii_digit() {
+                let d = b[i] - b'0';
+                if mant == 0 && d == 0 {
+                    exp10 -= 1; // leading zero: not significant
+                } else if sig < 19 {
+                    mant = mant * 10 + d as u64;
+                    sig += 1;
+                    exp10 -= 1;
+                } else {
+                    exact = false;
+                }
+                i += 1;
+            }
+        }
+        if i + 1 < n && (b[i] == b'e' || b[i] == b'E') {
+            let e_start = i;
+            i += 1;
+            let mut eneg = false;
+            if i + 1 < n && (b[i] == b'-' || b[i] == b'+') {
+                eneg = b[i] == b'-';
+                i += 1;
+            }
+            let mut e: i64 = 0;
+            while i < n && b[i].is_ascii_digit() {
+                // Saturate: anything this large is 0 or infinity anyway.
+                e = (e * 10 + (b[i] - b'0') as i64).min(1 << 40);
+                i += 1;
+            }
+            if b[i - 1].is_ascii_digit() {
+                is_float = true;
+                exp10 += if eneg { -e } else { e };
+            } else {
+                i = e_start;
+            }
+        }
+        if !exact {
+            // More than 19 significant digits: the exact algorithm is needed.
+            exp10 = 0;
+        }
+        self.pos = i;
+        let small = if !is_float && int_digits <= 18 {
+            let v = mant as i64; // < 10^18, cannot overflow
+            Some(if neg { -v } else { v })
+        } else {
+            None
+        };
+        Ok(NumTok { start, end: i, is_float, small, mant, exp10, exact, neg })
+    }
+
+    /// Parses the key whose opening quote is expected at `self.pos`, and the
+    /// following `:` (with surrounding whitespace).
+    #[inline]
+    fn key<S: Sink>(&mut self, sink: &mut S) -> Result<S::Key, Error<S::Error>> {
+        if self.peek() != Some(b'"') {
+            return Err(Self::err(ErrorCode::ExpectingPropertyName, self.pos).into());
+        }
+        let at = self.pos;
+        let (loc, wtf8) = self.string()?;
+        let s = match loc {
+            StrLoc::Input(a, b) => &self.input[a..b],
+            StrLoc::Scratch => &self.scratch[..],
+        };
+        let k = sink.key(s, wtf8, at).map_err(Error::Sink)?;
+        self.skip_ws();
+        if self.peek() != Some(b':') {
+            return Err(Self::err(ErrorCode::ExpectingColon, self.pos).into());
+        }
+        self.pos += 1;
+        self.skip_ws();
+        Ok(k)
+    }
+
+    fn value<S: Sink>(&mut self, sink: &mut S) -> Result<S::Value, Error<S::Error>> {
+        let mut stack: Vec<Frame<S>> = Vec::new();
+        let max_depth = self.opts.max_depth;
+        'value: loop {
+            // ---- parse one value at self.pos ----
+            let at = self.pos;
+            let mut value = match self.peek() {
+                Some(b'"') => {
+                    let (loc, wtf8) = self.string()?;
+                    let s = match loc {
+                        StrLoc::Input(a, b) => &self.input[a..b],
+                        StrLoc::Scratch => &self.scratch[..],
+                    };
+                    sink.string(s, wtf8, at).map_err(Error::Sink)?
+                }
+                Some(b'{') => {
+                    if stack.len() >= max_depth {
+                        return Err(Self::err(ErrorCode::DepthLimit, at).into());
+                    }
+                    self.pos += 1;
+                    self.skip_ws();
+                    let obj = sink.begin_object().map_err(Error::Sink)?;
+                    if self.peek() == Some(b'}') {
+                        self.pos += 1;
+                        sink.end_object(obj).map_err(Error::Sink)?
+                    } else {
+                        // Push the frame first so `obj` is dropped (and the
+                        // host value released) if the key is bad.
+                        stack.push(Frame::Object(obj, None));
+                        let k = self.key(sink)?;
+                        if let Some(Frame::Object(_, slot)) = stack.last_mut() {
+                            *slot = Some(k);
+                        }
+                        continue 'value;
+                    }
+                }
+                Some(b'[') => {
+                    if stack.len() >= max_depth {
+                        return Err(Self::err(ErrorCode::DepthLimit, at).into());
+                    }
+                    self.pos += 1;
+                    self.skip_ws();
+                    let arr = sink.begin_array().map_err(Error::Sink)?;
+                    if self.peek() == Some(b']') {
+                        self.pos += 1;
+                        sink.end_array(arr).map_err(Error::Sink)?
+                    } else {
+                        stack.push(Frame::Array(arr));
+                        continue 'value;
+                    }
+                }
+                Some(b'n') if self.literal(b"null") => {
+                    self.pos += 4;
+                    sink.null().map_err(Error::Sink)?
+                }
+                Some(b't') if self.literal(b"true") => {
+                    self.pos += 4;
+                    sink.boolean(true).map_err(Error::Sink)?
+                }
+                Some(b'f') if self.literal(b"false") => {
+                    self.pos += 5;
+                    sink.boolean(false).map_err(Error::Sink)?
+                }
+                Some(b'N') if self.opts.allow_nan && self.literal(b"NaN") => {
+                    self.pos += 3;
+                    sink.constant(Constant::NaN).map_err(Error::Sink)?
+                }
+                Some(b'I') if self.opts.allow_nan && self.literal(b"Infinity") => {
+                    self.pos += 8;
+                    sink.constant(Constant::Infinity).map_err(Error::Sink)?
+                }
+                Some(b'-') if self.opts.allow_nan && self.literal(b"-Infinity") => {
+                    self.pos += 9;
+                    sink.constant(Constant::NegInfinity).map_err(Error::Sink)?
+                }
+                Some(b'-' | b'0'..=b'9') => {
+                    let t = self.number()?;
+                    let raw = &self.input[t.start..t.end];
+                    if t.is_float {
+                        let lit = FloatLit { raw, mantissa: t.mant, exp10: t.exp10, negative: t.neg, exact: t.exact };
+                        sink.float(&lit).map_err(Error::Sink)?
+                    } else {
+                        sink.integer(raw, t.small).map_err(Error::Sink)?
+                    }
+                }
+                _ => return Err(Self::err(ErrorCode::ExpectingValue, at).into()),
+            };
+
+            // ---- attach the finished value to its parent(s) ----
+            loop {
+                match stack.last_mut() {
+                    None => return Ok(value),
+                    Some(Frame::Array(arr)) => {
+                        sink.array_push(arr, value).map_err(Error::Sink)?;
+                        self.skip_ws();
+                        match self.peek() {
+                            Some(b',') => {
+                                let comma = self.pos;
+                                self.pos += 1;
+                                self.skip_ws();
+                                if self.peek() == Some(b']') {
+                                    let mut e = Self::err(ErrorCode::TrailingCommaArray, comma);
+                                    e.alt_pos = self.pos;
+                                    return Err(e.into());
+                                }
+                                continue 'value;
+                            }
+                            Some(b']') => {
+                                self.pos += 1;
+                                let Some(Frame::Array(arr)) = stack.pop() else { unreachable!() };
+                                value = sink.end_array(arr).map_err(Error::Sink)?;
+                            }
+                            _ => return Err(Self::err(ErrorCode::ExpectingComma, self.pos).into()),
+                        }
+                    }
+                    Some(Frame::Object(obj, slot)) => {
+                        // The slot is always filled before its value is parsed.
+                        let Some(k) = slot.take() else { unreachable!() };
+                        sink.object_insert(obj, k, value).map_err(Error::Sink)?;
+                        self.skip_ws();
+                        match self.peek() {
+                            Some(b',') => {
+                                let comma = self.pos;
+                                self.pos += 1;
+                                self.skip_ws();
+                                if self.peek() == Some(b'}') {
+                                    let mut e = Self::err(ErrorCode::TrailingCommaObject, comma);
+                                    e.alt_pos = self.pos;
+                                    return Err(e.into());
+                                }
+                                let k = self.key(sink)?;
+                                if let Some(Frame::Object(_, slot)) = stack.last_mut() {
+                                    *slot = Some(k);
+                                }
+                                continue 'value;
+                            }
+                            Some(b'}') => {
+                                self.pos += 1;
+                                let Some(Frame::Object(obj, _)) = stack.pop() else { unreachable!() };
+                                value = sink.end_object(obj).map_err(Error::Sink)?;
+                            }
+                            _ => return Err(Self::err(ErrorCode::ExpectingComma, self.pos).into()),
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Validates `input` as UTF-8, also accepting UTF-8 encoded surrogates
+/// (WTF-8 / Python's `surrogatepass`). Returns `Ok(false)` for plain UTF-8,
+/// `Ok(true)` if surrogates were found, or the offset of the first invalid
+/// byte.
+pub fn validate_wtf8(input: &[u8]) -> Result<bool, usize> {
+    match core::str::from_utf8(input) {
+        Ok(_) => Ok(false),
+        Err(e) => {
+            let mut i = e.valid_up_to();
+            let n = input.len();
+            let mut saw_surrogate = false;
+            while i < n {
+                let b = input[i];
+                if b < 0x80 {
+                    i += 1;
+                    continue;
+                }
+                let (len, min) = match b {
+                    0xC2..=0xDF => (2, 0x80),
+                    0xE0..=0xEF => (3, 0x800),
+                    0xF0..=0xF4 => (4, 0x10000),
+                    _ => return Err(i),
+                };
+                if i + len > n {
+                    return Err(i);
+                }
+                let mut cp = (b as u32) & (0x7F >> len);
+                for k in 1..len {
+                    let c = input[i + k];
+                    if c & 0xC0 != 0x80 {
+                        return Err(i);
+                    }
+                    cp = (cp << 6) | (c & 0x3F) as u32;
+                }
+                if cp < min || cp > 0x10FFFF {
+                    return Err(i);
+                }
+                if (0xD800..0xE000).contains(&cp) {
+                    saw_surrogate = true;
+                }
+                i += len;
+            }
+            if saw_surrogate { Ok(true) } else { Err(e.valid_up_to()) }
+        }
+    }
+}

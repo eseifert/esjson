@@ -1,0 +1,32 @@
+[workspace]
+resolver = "3"
+members = ["crates/esjson-core"]
+exclude = ["fuzz"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/OWNER/esjson"
+authors = ["esjson contributors"]
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "warn"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+# Integer overflow is a bug class we want caught in production builds too.
+overflow-checks = true
+debug-assertions = false
+panic = "unwind"   # panics are caught at every FFI boundary (catch_unwind)
+strip = "symbols"  # exported (dynamic) C symbols are kept; for perf use CARGO_PROFILE_RELEASE_STRIP=false
+
+[profile.bench]
+inherits = "release"
