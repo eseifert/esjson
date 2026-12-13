@@ -21,7 +21,7 @@ from ctypes import c_int, c_size_t, c_ssize_t, c_uint32, c_void_p, py_object
 
 __all__ = ["available", "load_error", "Signal"]
 
-ABI_VERSION = 7
+ABI_VERSION = 8
 FLAG_FREE_THREADED = 1
 FLAG_ADD_NOTES = 2
 FLAG_EMPTY_DICT_SHORTCUT = 4
@@ -90,6 +90,7 @@ _FUNCS = [
     ("err_clear", "PyErr_Clear"),
     ("unicode_from_string_and_size", "PyUnicode_FromStringAndSize"),
     ("unicode_decode_utf8", "PyUnicode_DecodeUTF8"),
+    ("unicode_from_kind_and_data", "PyUnicode_FromKindAndData"),
     ("unicode_as_utf8_and_size", "PyUnicode_AsUTF8AndSize"),
     ("unicode_as_encoded_string", "PyUnicode_AsEncodedString"),
     ("bytes_from_string_and_size", "PyBytes_FromStringAndSize"),

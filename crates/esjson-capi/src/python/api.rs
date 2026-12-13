@@ -22,7 +22,7 @@ pub type Obj = *mut PyObject;
 pub type Ssize = isize;
 
 /// Version of the table layout; bump on any change to [`RawApi`].
-pub const ABI_VERSION: u32 = 7;
+pub const ABI_VERSION: u32 = 8;
 
 /// Flag: free-threaded CPython build (no GIL); containers are snapshotted
 /// before iteration in `dumps`.
@@ -178,6 +178,7 @@ api_table! {
     err_clear: fn(),
     unicode_from_string_and_size: fn(*const c_char, Ssize) -> Obj,
     unicode_decode_utf8: fn(*const c_char, Ssize, *const c_char) -> Obj,
+    unicode_from_kind_and_data: fn(c_int, *const c_void, Ssize) -> Obj,
     unicode_as_utf8_and_size: fn(Obj, *mut Ssize) -> *const c_char,
     unicode_as_encoded_string: fn(Obj, *const c_char, *const c_char) -> Obj,
     bytes_from_string_and_size: fn(*const c_char, Ssize) -> Obj,

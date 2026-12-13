@@ -71,4 +71,4 @@ esjson accepts exactly what `json.loads` accepts and produces exactly what `json
 
 * Subinterpreters use the stdlib fallback.
 * The C API's DOM keeps the whole document in memory; for streaming output use the writer API.
-* `loads` of a non-ASCII `str` uses `PyUnicode_AsUTF8AndSize`, which keeps a UTF-8 copy of the input inside that `str` object (as other libraries do); `dumps` reads strings in their own representation and adds nothing to them (except without the layout fast paths).
+* `loads` and `dumps` read strings in their own representation and add nothing to them. Without the layout fast paths (`ESJSON_NO_FASTPATH=1`, or a layout that fails verification) they use `PyUnicode_AsUTF8AndSize`, which keeps a UTF-8 copy inside each non-ASCII `str` it is called on (as other libraries do).

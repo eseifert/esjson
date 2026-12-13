@@ -135,13 +135,71 @@ def test_custom_decoder_classes(check_loads):
     check_loads("[1]", cls=D, strict=False)
 
 
+# One character of each str storage width (Latin-1, UCS-2, UCS-4): a document
+# containing it is stored, and parsed, in that width.
+WIDE = ["\u00e9", "\u20ac", "\U0001f600"]
+
+
+@pytest.mark.parametrize("s", VALID + INVALID)
+@pytest.mark.parametrize("wide", WIDE)
+def test_each_str_width(s, wide, check_loads):
+    # The same document embedded next to a wide character, before and after
+    # (shifting error positions by characters, not bytes).
+    for doc in (f'["{wide}", {s}]', f'[{s}, "{wide}"]', f'{{"{wide}{wide}": {s}}}', f"{s} {wide}"):
+        check_loads(doc)
+        check_loads(doc, strict=False)
+
+
+@pytest.mark.parametrize("wide", WIDE)
+def test_wide_str_details(wide, check_loads):
+    w = wide
+    docs = [
+        f'"{w}"', f'"{w}\\n{w}"', f'"\\u00e9{w}\\ud83d\\ude00"', f'{{"{w}": 1, "a": "{w}", "{w}b": [], "a": 2}}',
+        f'[{{"name": "{w}"}}, {{"name": "x"}}]', f'{{"{"k" * 70}{w}": 1, "{"k" * 70}": 2}}',
+        f'"{w}\\ud800"', f'"{w}\\ud800\\udc00"', f'"{w}\\udc00\\ud800"', f'["{w}", 1.5, -2, 1e400, 12345678901234567890]',
+        f'[1.000000000000000000000000001, "{w}", 9007199254740993]', f'["{w}" "x"]', f'["{w}",]', f'{{"{w}": 1,}}',
+        f'"{w}\x01"', f'"{w}\\x"', f'"{w}\\u12g4"', f'"{w}', f'[{w}]', f"[1]{w}", f"\ufeff[\"{w}\"]",
+        f"[NaN, Infinity, -Infinity, \"{w}\"]", f'["{w}", nul]', f'["{w}", {"[" * 10}',
+    ]
+    for doc in docs:
+        check_loads(doc)
+        check_loads(doc, strict=False)
+        check_loads(doc, parse_int=str, parse_float=decimal.Decimal, parse_constant=repr)
+        check_loads(doc, object_pairs_hook=list)
+
+
+def test_wide_str_surrogates_and_keys(check_loads):
+    # Lone surrogates stored as characters of the str (UCS-2), escaped or
+    # not, next to each other (never combined, as in the stdlib).
+    for doc in ['"\ud800"', '"\ud800\\udc00"', '"\\ud800\udc00"', '{"\udc00": "\ud800x"}', '["\ud83d", "\ude00"]',
+                '"\U0001f600\ud800"']:
+        check_loads(doc)
+    # Keys of a wide document share one str object (key cache), ASCII or not.
+    r = esjson.loads('[{"name": 1, "\u20ac": 2}, {"name": 3, "\u20ac": 4}]')
+    assert [k for k in r[0]] == ["name", "\u20ac"]
+    assert all(a is b for a, b in zip(r[0], r[1]))
+    for w in WIDE:  # non-ASCII keys too (the stdlib memoizes every key)
+        r = esjson.loads(f'[{{"a_{w}": 1, "b": 2}}, {{"a_{w}": 3, "b": 4}}, {{"{w * 40}": 5}}, {{"{w * 40}": 6}}]')
+        assert all(a is b for a, b in zip(r[0], r[1]))
+        assert next(iter(r[2])) == next(iter(r[3])) == w * 40
+    r = esjson.loads('[{"name": 1, "\u20ac": 2}, {"name": 3, "\u20ac": 4}]')
+    for k in r[0]:
+        assert k.isascii() == (k == "name")  # narrowest representation
+    assert esjson.loads('["\u20acabc", "abc\u20ac"]') == ["\u20acabc", "abc\u20ac"]
+    big = {f"\u20ack{i}": [f"v\U0001f600{i}"] for i in range(3000)}
+    s = json.dumps([big, big], ensure_ascii=False)
+    assert esjson.loads(s) == [big, big]
+
+
 def test_decoder_methods():
     for dec_cls in (esjson.JSONDecoder, json.JSONDecoder):
         dec = dec_cls()
         assert dec.raw_decode('{"a": 1} trailing') == ({"a": 1}, 8)
         assert dec.raw_decode("xx[1, 2]yy", 2) == ([1, 2], 8)
         assert dec.raw_decode("é[1]é", 1) == ([1], 4)
-    for args in [(" [1]",), ("[1]", 5), ("[1]", 3), ("[1", 0), ("é[1,]", 1), ("[1]", -1)]:
+        assert dec.raw_decode("\u20ac\U0001f600[\"\u20ac\"]x", 2) == (["\u20ac"], 7)
+    for args in [(" [1]",), ("[1]", 5), ("[1]", 3), ("[1", 0), ("é[1,]", 1), ("[1]", -1), ("€[1,]", 1),
+                 ("😀😀[1, x]", 2), ("€", 1), ("€", 3), ("😀 [1]", 1), ('😀"\\ud800"', 1), ("€[1] ", 0)]:
         assert outcome(esjson.JSONDecoder().raw_decode, *args) == outcome(json.JSONDecoder().raw_decode, *args)
     for s in ["[1]", " {} ", "[1] x", b"[1]"]:
         assert outcome(esjson.JSONDecoder().decode, s) == outcome(json.JSONDecoder().decode, s)
@@ -193,7 +251,8 @@ def test_roundtrip_property(v, indent, ascii_):
 
 
 @settings(max_examples=1500, deadline=None)
-@given(st.text(alphabet=st.sampled_from(list('[]{}",:0123456789-+.eE \\tnulrfaseINfiy\u00e9\ud800\x01/u')), max_size=40))
+@given(st.text(alphabet=st.sampled_from(list('[]{}",:0123456789-+.eE \\tnulrfaseINfiy\u00e9\ud800\x01/u\x80\u20ac\uffff\U0001f600\U0010ffff\ufeff')),
+               max_size=40))
 def test_random_text_property(s):
     assert_outcome = (outcome(json.loads, s), outcome(esjson.loads, s))
     exp, act = assert_outcome

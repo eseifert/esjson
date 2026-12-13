@@ -1,7 +1,7 @@
 //! `json.loads` for CPython: the core parser driving a sink that builds
 //! Python objects directly.
 
-use core::ffi::c_char;
+use core::ffi::{c_char, c_int};
 use core::sync::atomic::Ordering;
 
 use esjson_core::error::count_chars;
@@ -9,6 +9,7 @@ use esjson_core::parse::{self, Constant, FloatLit, ParseOptions, Sink, Str, vali
 use esjson_core::{Error, ErrorCode};
 
 use super::api::{FLAG_FREE_THREADED, MAX_DEPTH, Obj, Ssize};
+use super::fast::{self, StrView};
 use super::{
     Api, PyErrSet, PyRef, PyResult, RaiseCode, arg_i64, call, fast_args, guard, int, raise, signal, str_data, str_from,
     tuple, type_of,
@@ -84,7 +85,7 @@ impl KeyCache {
         (Self::hash(s) >> 54) as usize & (KEY_CACHE_SLOTS - 1)
     }
 
-    #[inline]
+    #[inline(always)]
     fn get_or_create(&mut self, a: &Api, s: &[u8]) -> PyResult<PyRef> {
         if self.slots.len() != KEY_CACHE_SLOTS {
             self.slots.clear();
@@ -375,22 +376,54 @@ impl PySink<'_> {
         str_from(self.a, s, false)
     }
 
-    /// The UTF-8 (or WTF-8) bytes of a string; the parser only receives
-    /// UTF-8 input here, so code units are converted (not reached yet).
     #[inline(always)]
-    fn utf8<'s>(&self, s: Str<'s>) -> (std::borrow::Cow<'s, [u8]>, bool) {
-        let owned = |f: &dyn Fn(&mut Vec<u8>) -> bool| {
-            let mut v = Vec::new();
-            let surrogates = f(&mut v);
-            (std::borrow::Cow::Owned(v), surrogates)
-        };
-        match s {
-            Str::Utf8 { bytes, wtf8 } => (std::borrow::Cow::Borrowed(bytes), wtf8),
-            Str::Latin1(u) => owned(&|v| esjson_core::utf8::encode(v, u)),
-            Str::Ucs2(u) => owned(&|v| esjson_core::utf8::encode(v, u)),
-            Str::Ucs4(u) => owned(&|v| esjson_core::utf8::encode(v, u)),
+    fn key_utf8(&mut self, s: &[u8], wtf8: bool) -> PyResult<PyRef> {
+        if !wtf8 && s.len() <= KEY_CACHE_MAX_LEN {
+            if let Some(g) = self.global_keys.as_mut() {
+                return g.get_or_create(self.a, s);
+            }
+            self.keys.get_or_create(self.a, s)
+        } else {
+            str_from(self.a, s, wtf8)
         }
     }
+
+    /// A key given as code units: it goes through the key cache under its
+    /// UTF-8 encoding, exactly like a key of UTF-8 input (so equal keys of
+    /// one document share one str object, as with the stdlib's memo).
+    #[inline(never)]
+    fn key_units<T: Copy + Into<u32>>(&mut self, u: &[T], kind: c_int) -> PyResult<PyRef> {
+        if u.len() <= KEY_CACHE_MAX_LEN {
+            let mut buf = [0u8; KEY_CACHE_MAX_LEN];
+            let mut high = 0u32;
+            for (b, &c) in buf.iter_mut().zip(u) {
+                let c: u32 = c.into();
+                high |= c;
+                *b = c as u8;
+            }
+            if high < 0x80 {
+                // ASCII (nearly all keys): the units are the UTF-8 bytes.
+                return self.key_utf8(&buf[..u.len()], false);
+            }
+            let mut utf8 = core::mem::take(&mut self.cbuf);
+            utf8.clear();
+            let surrogates = esjson_core::utf8::encode(&mut utf8, u);
+            let r = self.key_utf8(&utf8, surrogates);
+            self.cbuf = utf8;
+            return r;
+        }
+        str_from_kind(self.a, kind, u)
+    }
+}
+
+/// A new `str` from Latin-1 (`kind` 1), UCS-2 (2) or UCS-4 (4) code units;
+/// CPython picks the narrowest representation.
+#[inline(never)]
+fn str_from_kind<T>(a: &Api, kind: c_int, u: &[T]) -> PyResult<PyRef> {
+    debug_assert_eq!(core::mem::size_of::<T>(), kind as usize);
+    // SAFETY: `u` holds `u.len()` units of `kind`'s width; GIL held. Code
+    // points never exceed U+10FFFF (they come from a str or from \u escapes).
+    PyRef::owned(unsafe { (a.unicode_from_kind_and_data)(kind, u.as_ptr().cast(), u.len() as Ssize) })
 }
 
 impl<'a> Sink for PySink<'a> {
@@ -413,7 +446,7 @@ impl<'a> Sink for PySink<'a> {
         Ok(unsafe { PyRef::borrowed(self.a, o) })
     }
 
-    #[inline]
+    #[inline(always)]
     fn integer(&mut self, raw: &[u8], value: Option<i64>) -> PyResult<PyRef> {
         if let Some(h) = self.hooks.parse_int {
             let s = self.text(raw)?;
@@ -433,7 +466,7 @@ impl<'a> Sink for PySink<'a> {
         })
     }
 
-    #[inline]
+    #[inline(always)]
     fn float(&mut self, lit: &FloatLit<'_>) -> PyResult<PyRef> {
         if let Some(h) = self.hooks.parse_float {
             let s = self.text(lit.raw)?;
@@ -452,23 +485,23 @@ impl<'a> Sink for PySink<'a> {
         PyRef::owned(unsafe { (self.a.float_from_double)(c.value()) })
     }
 
-    #[inline]
+    #[inline(always)]
     fn string(&mut self, s: Str<'_>, _pos: usize) -> PyResult<PyRef> {
-        let (s, wtf8) = self.utf8(s);
-        str_from(self.a, &s, wtf8)
+        match s {
+            Str::Utf8 { bytes, wtf8 } => str_from(self.a, bytes, wtf8),
+            Str::Latin1(u) => str_from_kind(self.a, 1, u),
+            Str::Ucs2(u) => str_from_kind(self.a, 2, u),
+            Str::Ucs4(u) => str_from_kind(self.a, 4, u),
+        }
     }
 
-    #[inline]
+    #[inline(always)]
     fn key(&mut self, s: Str<'_>, _pos: usize) -> PyResult<PyRef> {
-        let (s, wtf8) = self.utf8(s);
-        let s = &s[..];
-        if !wtf8 && s.len() <= KEY_CACHE_MAX_LEN {
-            if let Some(g) = self.global_keys.as_mut() {
-                return g.get_or_create(self.a, s);
-            }
-            self.keys.get_or_create(self.a, s)
-        } else {
-            str_from(self.a, s, wtf8)
+        match s {
+            Str::Utf8 { bytes, wtf8 } => self.key_utf8(bytes, wtf8),
+            Str::Latin1(u) => self.key_units(u, 1),
+            Str::Ucs2(u) => self.key_units(u, 2),
+            Str::Ucs4(u) => self.key_units(u, 4),
         }
     }
 
@@ -523,7 +556,7 @@ impl<'a> Sink for PySink<'a> {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn object_insert(&mut self, obj: &mut PyRef, k: PyRef, v: PyRef) -> PyResult<()> {
         // SAFETY: GIL held; `obj` is the dict/list created by begin_object.
         unsafe {
@@ -551,29 +584,69 @@ impl<'a> Sink for PySink<'a> {
     }
 }
 
-/// The document bytes of a `str`/`bytes` argument.
-struct Input {
-    data: super::StrData,
-    /// Bytes skipped at the start (UTF-8 BOM of a bytes input).
-    skip: usize,
-    wtf8: bool,
+/// The document of a `str`/`bytes` argument.
+enum Input<'s> {
+    /// UTF-8 (or, with `wtf8`, WTF-8) bytes; `skip` bytes at the start (a
+    /// UTF-8 BOM of a bytes input) are not part of the document.
+    Utf8 {
+        data: super::StrData,
+        skip: usize,
+        wtf8: bool,
+    },
+    /// The code units of a compact non-ASCII `str` (`LAYOUT_STR_KINDS`),
+    /// parsed without converting them to UTF-8.
+    Latin1(&'s [u8]),
+    Ucs2(&'s [u16]),
+    Ucs4(&'s [u32]),
+}
+
+impl Input<'_> {
+    /// Size of the document in code units (bytes for UTF-8).
+    fn len(&self) -> usize {
+        match self {
+            Input::Utf8 { data, skip, .. } => data.bytes().len() - skip,
+            Input::Latin1(u) => u.len(),
+            Input::Ucs2(u) => u.len(),
+            Input::Ucs4(u) => u.len(),
+        }
+    }
 }
 
 /// Classifies and borrows the input, mirroring `json.loads` preprocessing.
 /// Anything unusual (non-UTF-8 encodings, invalid UTF-8, other types) is
 /// signalled as a fallback so the Python layer can reproduce the stdlib
 /// behaviour (including its exact exceptions).
-unsafe fn input_of(a: &Api, s: Obj) -> PyResult<Input> {
+///
+/// # Safety
+/// `s` is a live object that outlives `'s`.
+unsafe fn input_of<'s>(a: &Api, s: Obj) -> PyResult<Input<'s>> {
     // SAFETY: caller passes a live object.
     let t = unsafe { type_of(a, s) };
     if t == a.str_type {
+        if a.layout.has(fast::LAYOUT_STR_KINDS) {
+            // SAFETY: exact str (immutable), alive for 's.
+            let view = unsafe { fast::str_view(&a.layout, s) };
+            // json.loads rejects a str starting with U+FEFF; it cannot occur
+            // in ASCII or Latin-1 strings.
+            match view {
+                Some(StrView::Ascii(b)) => {
+                    let data = super::StrData { ptr: b.as_ptr(), len: b.len(), _keep: None, surrogates: false };
+                    return Ok(Input::Utf8 { data, skip: 0, wtf8: false });
+                }
+                Some(StrView::Ucs1(u)) => return Ok(Input::Latin1(u)),
+                Some(StrView::Ucs2(u)) if u.first() != Some(&0xFEFF) => return Ok(Input::Ucs2(u)),
+                Some(StrView::Ucs4(u)) if u.first() != Some(&0xFEFF) => return Ok(Input::Ucs4(u)),
+                Some(_) => return Err(signal(a, SIG_BOM, 0, 0)),
+                None => {}
+            }
+        }
         // SAFETY: exact str.
         let data = unsafe { str_data(a, s) }?;
         if data.bytes().starts_with(b"\xEF\xBB\xBF") {
             return Err(signal(a, SIG_BOM, 0, 0));
         }
         let wtf8 = data.surrogates;
-        return Ok(Input { data, skip: 0, wtf8 });
+        return Ok(Input::Utf8 { data, skip: 0, wtf8 });
     }
     if t == a.bytes_type {
         // SAFETY: exact bytes object: immutable for its lifetime.
@@ -598,7 +671,7 @@ unsafe fn input_of(a: &Api, s: Obj) -> PyResult<Input> {
             // Let the stdlib raise its exact UnicodeDecodeError.
             Err(_) => return Err(signal(a, SIG_FALLBACK, 0, 0)),
         };
-        return Ok(Input { data, skip, wtf8 });
+        return Ok(Input::Utf8 { data, skip, wtf8 });
     }
     Err(signal(a, SIG_FALLBACK, 0, 0))
 }
@@ -621,9 +694,9 @@ fn parse_error(a: &Api, bytes: &[u8], e: esjson_core::ParseError) -> PyErrSet {
 pub(super) fn loads_impl(a: &Api, s: Obj, flags: u32, hooks: Obj) -> PyResult<PyRef> {
     // SAFETY: `s` and `hooks` are live objects passed by ctypes.
     let hooks = unsafe { Hooks::from_tuple(a, hooks) }?;
-    // SAFETY: as above.
+    // SAFETY: as above; `s` outlives this call.
     let input = unsafe { input_of(a, s) }?;
-    let bytes = &input.data.bytes()[input.skip..];
+    let len = input.len();
     let mut sink = PySink::new(a, hooks);
     // Building many containers triggers cyclic-GC passes that cannot find
     // anything (a fresh JSON tree has no cycles). Pause the collector while
@@ -632,12 +705,12 @@ pub(super) fn loads_impl(a: &Api, s: Obj, flags: u32, hooks: Obj) -> PyResult<Py
     // between disable and restore (not on free-threaded builds).
     let no_user_code = hooks.is_none() && a.flags & FLAG_FREE_THREADED == 0;
     // Tiny documents allocate too little to trigger a collection.
-    let pause_gc = no_user_code && bytes.len() >= GC_PAUSE_MIN_INPUT;
+    let pause_gc = no_user_code && len >= GC_PAUSE_MIN_INPUT;
     // The same condition makes the process-wide key cache safe to use (see
     // `GlobalKeys`).
     // Large documents repeat their keys anyway (the per-call cache catches
     // that); the shared cache pays off for many small documents.
-    if no_user_code && bytes.len() <= GLOBAL_KEYS_MAX_INPUT && GLOBAL_KEYS_ENABLED.load(Ordering::Relaxed) {
+    if no_user_code && len <= GLOBAL_KEYS_MAX_INPUT && GLOBAL_KEYS_ENABLED.load(Ordering::Relaxed) {
         sink.global_keys = GLOBAL_KEYS.try_lock().ok();
         if let Some(g) = sink.global_keys.as_mut() {
             g.generation = super::api::generation();
@@ -645,7 +718,18 @@ pub(super) fn loads_impl(a: &Api, s: Obj, flags: u32, hooks: Obj) -> PyResult<Py
     }
     // SAFETY: GIL held.
     let was_enabled = pause_gc && unsafe { (a.gc_disable)() } != 0;
-    let r = parse::parse(bytes, &options(flags, input.wtf8), &mut sink);
+    let opts = options(flags, false);
+    // UTF-8 input reports byte offsets (converted to characters below);
+    // code-unit input reports character indices.
+    let (r, utf8) = match &input {
+        Input::Utf8 { data, skip, wtf8 } => {
+            let bytes = &data.bytes()[*skip..];
+            (parse::parse(bytes, &ParseOptions { input_is_wtf8: *wtf8, ..opts }, &mut sink), Some(bytes))
+        }
+        Input::Latin1(u) => (parse::parse_units(u, &opts, &mut sink), None),
+        Input::Ucs2(u) => (parse::parse_units(u, &opts, &mut sink), None),
+        Input::Ucs4(u) => (parse::parse_units(u, &opts, &mut sink), None),
+    };
     // Release the process-wide cache before anything else can run.
     drop(sink.global_keys.take());
     if was_enabled {
@@ -655,7 +739,10 @@ pub(super) fn loads_impl(a: &Api, s: Obj, flags: u32, hooks: Obj) -> PyResult<Py
     match r {
         Ok(v) => Ok(v),
         Err(Error::Sink(e)) => Err(e),
-        Err(Error::Parse(e)) => Err(parse_error(a, bytes, e)),
+        Err(Error::Parse(e)) => Err(match utf8 {
+            Some(bytes) => parse_error(a, bytes, e),
+            None => signal(a, e.code.as_u32(), e.pos, e.alt_pos),
+        }),
     }
 }
 
@@ -692,25 +779,47 @@ pub(super) unsafe extern "C" fn raw_decode(_slf: Obj, args: *const Obj, nargs: S
         if idx < 0 || unsafe { type_of(a, s) } != a.str_type {
             return Err(signal(a, SIG_FALLBACK, 0, 0));
         }
+        let mut sink = PySink::new(a, hooks);
+        let idx = idx as usize;
+        // Code-unit input reports character indices.
+        let units = |r: Result<(PyRef, usize), Error<PyErrSet>>| match r {
+            Ok((v, end)) => tuple(a, vec![v, int(a, end as i64)?]),
+            Err(Error::Sink(e)) => Err(e),
+            Err(Error::Parse(e)) => Err(signal(a, e.code.as_u32(), e.pos, e.alt_pos)),
+        };
+        if a.layout.has(fast::LAYOUT_STR_KINDS) {
+            // SAFETY: exact str (immutable), alive for this call.
+            match unsafe { fast::str_view(&a.layout, s) } {
+                Some(StrView::Ascii(u) | StrView::Ucs1(u)) => {
+                    return units(parse::parse_units_prefix(u, idx, &options(flags, false), &mut sink));
+                }
+                Some(StrView::Ucs2(u)) => {
+                    return units(parse::parse_units_prefix(u, idx, &options(flags, false), &mut sink));
+                }
+                Some(StrView::Ucs4(u)) => {
+                    return units(parse::parse_units_prefix(u, idx, &options(flags, false), &mut sink));
+                }
+                None => {}
+            }
+        }
         // SAFETY: exact str.
         let data = unsafe { super::str_data(a, s) }?;
         let bytes = data.bytes();
         // Character index -> byte offset.
         let mut start = bytes.len();
-        let mut seen = 0u64;
+        let mut seen = 0usize;
         for (i, &b) in bytes.iter().enumerate() {
             if b & 0xC0 != 0x80 {
-                if seen == idx as u64 {
+                if seen == idx {
                     start = i;
                     break;
                 }
                 seen += 1;
             }
         }
-        let mut sink = PySink::new(a, hooks);
         match parse::parse_prefix(bytes, start, &options(flags, data.surrogates), &mut sink) {
             Ok((v, end)) => {
-                let end_char = idx as usize + count_chars(&bytes[start..end]);
+                let end_char = idx + count_chars(&bytes[start..end]);
                 tuple(a, vec![v, int(a, end_char as i64)?])
             }
             Err(Error::Sink(e)) => Err(e),

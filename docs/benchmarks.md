@@ -251,11 +251,10 @@ Rank by median time in each case (1 = fastest; the other esjson variant is not c
 - **Encoding to `str`** (what `json.dumps` returns): esjson is among the three fastest tools in every case, behind fastsimdjson and/or ssrjson.
 - **Encoding to `bytes`**: on mostly non-ASCII text (`unicode`), esjson is the fastest tool (orjson, ssrjson and msgspec need 1.3–1.4× its time), because it encodes strings straight from their storage; on the other datasets orjson, msgspec, fastsimdjson and ssrjson are 1.5–3.0× faster.
 - **Decoding** reaches 0.7–1.09× of orjson's throughput on the large documents and ranks 4th or 5th of 11: fastsimdjson is 1.3–1.7× faster, ssrjson up to 1.6×, orjson up to 1.4×, msgspec 0.9–1.1×; for a small document they are 1.3–2.0× faster. Memory use stays at the level of `json`.
-- **Decoding a non-ASCII `str`** is esjson's weak spot: `unicode.json` as `str` runs at 0.41× of `json` (from `bytes`: 0.94×), because the stable C API makes esjson encode the whole `str` to UTF-8 first (`PyUnicode_AsUTF8AndSize`, which also leaves that copy inside the input object) and decode every string again, while `json` works on the `str` directly. With fresh inputs this cost appears in every call; ssrjson avoids it by parsing the `str`'s own representation.
+- **Decoding a non-ASCII `str`** is esjson's weak spot: `unicode.json` as `str` runs at 0.41× of `json` (from `bytes`: 0.94×), because the stable C API makes esjson encode the whole `str` to UTF-8 first (`PyUnicode_AsUTF8AndSize`, which also leaves that copy inside the input object) and decode every string again, while `json` works on the `str` directly. With fresh inputs this cost appears in every call; ssrjson avoids it by parsing the `str`'s own representation. esjson does the same since this run (see the CHANGELOG); new results will replace this paragraph.
 
 ### Planned optimizations
 
-- Parse `str` input in its own representation (Latin-1, UCS-2 or UCS-4 code units, as ssrjson does) instead of encoding it to UTF-8 first.
 - SIMD UTF-8 → UCS transcoding for non-ASCII strings in `bytes` input, and SIMD (SSE2/AVX2/NEON) string scanning and escaping, in a small audited module outside the `unsafe`-free core.
 - Presized dicts (`_PyDict_NewPresized`, looked up at runtime with a fallback) and a cache for short repeated string values.
 - Faster number formatting and writing `dumps` output directly into the final object (halves peak memory, saves a copy).
