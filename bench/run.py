@@ -319,6 +319,12 @@ def git_rev() -> str:
         return "nogit"
 
 
+def platform_summary() -> str:
+    """Operating system, architecture and C library, e.g. "Linux x86_64, glibc 2.43"."""
+    libc, version = platform.libc_ver()
+    return f"{platform.system()} {platform.machine()}" + (f", {libc} {version}" if libc else "")
+
+
 def environment() -> dict:
     cpu = "?"
     try:
@@ -335,10 +341,11 @@ def environment() -> dict:
         rustc = "?"
     return {
         "date": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
-        "python": sys.version.replace("\n", " "),
-        "python_executable": sys.executable,
+        # Only what matters for the numbers: no paths, host names, kernel or
+        # distribution details of the machine that ran them.
+        "python": f"{platform.python_implementation()} {platform.python_version()}",
         "gil_disabled": bool(__import__("sysconfig").get_config_var("Py_GIL_DISABLED")),
-        "platform": platform.platform(),
+        "platform": platform_summary(),
         "cpu": cpu,
         "cpu_count": os.cpu_count(),
         "governor": governors(),
@@ -458,7 +465,7 @@ def main() -> int:
     env["governor_end"] = governors()
     os.makedirs(args.out, exist_ok=True)
     stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-    base = os.path.join(args.out, f"{stamp}-{platform.node() or 'host'}")
+    base = os.path.join(args.out, f"{stamp}-{env['esjson_git']}")
     with open(base + ".json", "w") as f:
         json.dump({"environment": env, "versions": versions, "results": results}, f, indent=1)
     with open(base + ".md", "w") as f:

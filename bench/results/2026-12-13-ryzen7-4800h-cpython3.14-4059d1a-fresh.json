@@ -1,10 +1,9 @@
 {
  "environment": {
   "date": "2026-12-13T16:13:41+00:00",
-  "python": "3.14.10 (main, Nov 13 2026, 16:25:26) [GCC 16.2.1 20260926]",
-  "python_executable": "/home/erich/programmieren/esjson/.venv-bench/bin/python",
+  "python": "CPython 3.14.10",
   "gil_disabled": false,
-  "platform": "Linux-7.3.8-gentoo-x86_64-AMD_Ryzen_7_4800H_with_Radeon_Graphics-with-glibc2.43",
+  "platform": "Linux x86_64, glibc 2.43",
   "cpu": "AMD Ryzen 7 4800H with Radeon Graphics",
   "cpu_count": 16,
   "governor": "performance",
