@@ -2,7 +2,8 @@
 """Prose style for docs and commit messages.
 
 Rules: every paragraph, list item and block quote is a single line (no hard
-wrapping); fenced code blocks, tables, headings and HTML are left alone.
+wrapping); fenced code blocks, tables, headings, HTML and link reference
+definitions are left alone.
 CHANGELOG.md entries (list items) must be shorter than 200 characters.
 
     scripts/check_prose.py                 # check all tracked *.md files (CI)
@@ -19,6 +20,7 @@ import sys
 
 MAX_CHANGELOG_ENTRY = 200
 LIST_ITEM = re.compile(r"^(\s*)([-*+]|\d+[.)])\s+")
+LINK_DEFINITION = re.compile(r"^\[[^\]]+\]:\s")  # [label]: url, one per line
 VERBATIM = ("#", "|", "<", "---", "===")
 
 
@@ -49,7 +51,7 @@ def unwrap(text: str) -> str:
             flush()
             out.append(line)
             continue
-        if stripped.startswith(VERBATIM):
+        if stripped.startswith(VERBATIM) or LINK_DEFINITION.match(stripped):
             flush()
             out.append(line)
             continue
