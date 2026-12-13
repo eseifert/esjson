@@ -10,7 +10,7 @@ json.dumps(data, indent=2, sort_keys=True, default=str)
 ```
 
 * **Drop-in**: same functions, keyword arguments, output and exceptions as the standard library — including `cls=`, every hook, `indent`, `separators`, `ensure_ascii`, `NaN` handling, big integers and error positions. Verified by differential tests against the stdlib of every supported CPython version and by CPython's own `test_json` suite, which passes on 3.10–3.15 ([results](docs/compatibility.md#cpython-test_json-results)).
-* **Fast**: 2–8× faster than `json` on typical documents, with identical results (details and the one exception below).
+* **Fast**: 2–10× faster than `json` on typical documents, with identical results (details and the one exception below).
 * **Safe**: the parser/serializer core is Rust with `#![forbid(unsafe_code)]`; hostile nesting, huge numbers and adversarial keys are bounded; fuzzed and sanitizer-tested.
 * **One wheel for every Python**: the Rust library is loaded through ctypes and never links libpython, so one binary per platform serves CPython 3.10–3.15, including free-threaded (`3.14t`, `3.15t`) builds.
 * **Also a C library**: `libesjson` with a small, defensive C API.
@@ -37,29 +37,29 @@ Extras that are not part of the `json` API: `esjson.dumpb()` (returns UTF-8 `byt
 
 ## Performance
 
-Throughput (MB/s of JSON text; `small`: time per call) and speed-up over the standard library, measured with [`bench/run.py`](bench/run.py) on an AMD Ryzen 7 4800H (fixed 2.9 GHz) with CPython 3.14. Methodology, memory measurements, all libraries and how to reproduce: [docs/benchmarks.md](docs/benchmarks.md).
+Throughput (MB/s of JSON text; `small`: time per call) and speed-up over the standard library, measured with [`bench/run.py`](bench/run.py) on an AMD Ryzen 7 4800H (fixed 2.9 GHz) with CPython 3.14. Methodology, memory measurements, all libraries, esjson's rank in every case and how to reproduce: [docs/benchmarks.md](docs/benchmarks.md).
 
 **`loads(str)`** — MB/s of JSON text (small.json: time per call), speed-up vs `json`
 
 | library | twitter | citm_catalog | canada | records | unicode | small |
 |---|---:|---:|---:|---:|---:|---:|
-| json | 117 (1.0×) | 131 (1.0×) | 38 (1.0×) | 55 (1.0×) | 257 (1.0×) | 4,407 ns (1.0×) |
-| esjson | 244 (2.1×) | 261 (2.0×) | 142 (3.7×) | 109 (2.0×) | 172 (0.7×) | 2,672 ns (1.6×) |
-| orjson | 344 (2.9×) | 328 (2.5×) | 162 (4.2×) | 105 (1.9×) | 137 (0.5×) | 1,214 ns (3.6×) |
-| msgspec | 249 (2.1×) | 247 (1.9×) | 137 (3.6×) | 121 (2.2×) | 169 (0.7×) | 1,169 ns (3.8×) |
-| fastsimdjson | 423 (3.6×) | 376 (2.9×) | 195 (5.1×) | 183 (3.3×) | 307 (1.2×) | 1,065 ns (4.1×) |
-| ssrjson | 282 (2.4×) | 303 (2.3×) | 155 (4.1×) | 123 (2.2×) | 666 (2.6×) | 918 ns (4.8×) |
+| json | 115 (1.0×) | 133 (1.0×) | 38 (1.0×) | 55 (1.0×) | 253 (1.0×) | 4,371 ns (1.0×) |
+| esjson | 250 (2.2×) | 280 (2.1×) | 149 (3.9×) | 113 (2.1×) | 169 (0.7×) | 1,638 ns (2.7×) |
+| orjson | 359 (3.1×) | 336 (2.5×) | 162 (4.2×) | 104 (1.9×) | 138 (0.5×) | 1,243 ns (3.5×) |
+| msgspec | 267 (2.3×) | 255 (1.9×) | 138 (3.6×) | 121 (2.2×) | 171 (0.7×) | 1,153 ns (3.8×) |
+| fastsimdjson | 421 (3.7×) | 388 (2.9×) | 194 (5.1×) | 183 (3.3×) | 311 (1.2×) | 1,023 ns (4.3×) |
+| ssrjson | 292 (2.5×) | 305 (2.3×) | 155 (4.1×) | 125 (2.3×) | 670 (2.6×) | 920 ns (4.7×) |
 
 **`dumps()` → `str`** — MB/s of JSON text (small.json: time per call), speed-up vs `json`
 
 | library | twitter | citm_catalog | canada | records | unicode | small |
 |---|---:|---:|---:|---:|---:|---:|
-| json | 201 (1.0×) | 232 (1.0×) | 24 (1.0×) | 60 (1.0×) | 146 (1.0×) | 5,772 ns (1.0×) |
-| esjson | 527 (2.6×) | 593 (2.6×) | 181 (7.4×) | 237 (4.0×) | 147 (1.0×) | 1,453 ns (4.0×) |
-| fastsimdjson | 840 (4.2×) | 917 (4.0×) | 376 (15.4×) | 405 (6.7×) | 302 (2.1×) | 803 ns (7.2×) |
-| ssrjson | 485 (2.4×) | 2,087 (9.0×) | 500 (20.4×) | 580 (9.7×) | 658 (4.5×) | 473 ns (12.2×) |
+| json | 206 (1.0×) | 232 (1.0×) | 24 (1.0×) | 60 (1.0×) | 148 (1.0×) | 5,758 ns (1.0×) |
+| esjson | 558 (2.7×) | 757 (3.3×) | 240 (9.8×) | 268 (4.4×) | 154 (1.0×) | 1,028 ns (5.6×) |
+| fastsimdjson | 807 (3.9×) | 939 (4.1×) | 377 (15.4×) | 408 (6.8×) | 304 (2.1×) | 795 ns (7.2×) |
+| ssrjson | 491 (2.4×) | 2,142 (9.2×) | 499 (20.4×) | 581 (9.6×) | 652 (4.4×) | 469 ns (12.3×) |
 
-orjson and msgspec only serialize to `bytes`; the `bytes` comparison is in [docs/benchmarks.md](docs/benchmarks.md#results), and the [comparison below](#comparison-with-other-libraries) shows which libraries produce the same output as `json`. esjson is 2–8× faster than `json` while producing identical results. Decoding is close to orjson and msgspec with no more memory than `json`; the specialized libraries are still 1.1–1.7× faster at decoding and 2.5–4.5× faster at encoding, which is where the next optimizations go (see [planned optimizations](docs/benchmarks.md#planned-optimizations)). The one case slower than `json` is decoding text that consists mostly of non-ASCII characters (0.7× from a `str`, 0.9× from `bytes`), caused by UTF-8 transcoding that the stable C API imposes; see the [benchmark notes](docs/benchmarks.md#reading-the-numbers).
+esjson is 2–10× faster than `json` while producing identical results, and its `dumps()` is among the three fastest tools that produce a `str` in every benchmark. Decoding reaches 0.7–1.08× of orjson's speed; the fastest specialized libraries are still faster at decoding (up to 1.8×) and at encoding to `bytes` (up to 3.6×), which is where the [planned optimizations](docs/benchmarks.md#planned-optimizations) go. The one case slower than `json` is decoding text that consists mostly of non-ASCII characters (0.67× from a `str`, 0.95× from `bytes`), caused by UTF-8 transcoding that the stable C API imposes; see the [benchmark notes](docs/benchmarks.md#reading-the-numbers).
 
 ## Comparison with other libraries
 

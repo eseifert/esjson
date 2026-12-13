@@ -28,6 +28,7 @@ def main() -> None:
     ap.add_argument("--libs", default="")
     ap.add_argument("--ops", default=",".join(OPS))
     ap.add_argument("--memory", action="store_true", help="also print peak-memory tables")
+    ap.add_argument("--ranks", action="store_true", help="print esjson's rank among all tools per case")
     args = ap.parse_args()
     data = json.load(open(args.results))
     rows = [r for r in data["results"] if "median_s" in r]
@@ -35,6 +36,10 @@ def main() -> None:
 
     def get(lib, op, ds):
         return next((r for r in rows if r["lib"] == lib and r["op"] == op and r["dataset"] == ds), None)
+
+    if args.ranks:
+        print_ranks(rows, args.ops.split(","))
+        return
 
     for op in args.ops.split(","):
         libs = [lib for lib in (wanted or dict.fromkeys(r["lib"] for r in rows)) if any(get(lib, op, d) for d in DATASETS)]
@@ -65,6 +70,27 @@ def main() -> None:
                     r = get(lib, op, d)
                     cells.append("–" if r is None or "peak_kb" not in r else f"{r['peak_kb'] / 1024:.1f}")
                 print(f"| {lib} | " + " | ".join(cells) + " |")
+
+
+def print_ranks(rows, ops):
+    """Rank of each esjson variant among all tools (the other esjson
+    variant is not counted as a competitor)."""
+    variants = {"esjson": "esjson", "esjson-utf8": "esjson (`ensure_ascii=False`)"}
+    print("| operation | variant | " + " | ".join(d.removesuffix(".json") for d in DATASETS) + " |")
+    print("|---|---|" + "---:|" * len(DATASETS))
+    for op in ops:
+        for var, label in variants.items():
+            cells = []
+            for d in DATASETS:
+                case = sorted((r for r in rows if r["op"] == op and r["dataset"] == d), key=lambda r: r["median_s"])
+                tools = [r["lib"] for r in case if r["lib"] == var or not r["lib"].startswith("esjson")]
+                if var not in tools:
+                    cells.append("–")
+                    continue
+                rank = tools.index(var) + 1
+                cells.append(f"{'**' if rank <= 3 else ''}{rank}/{len(tools)}{'**' if rank <= 3 else ''}")
+            if any(c != "–" for c in cells):
+                print(f"| {OPS[op]} | {label} | " + " | ".join(cells) + " |")
 
 
 if __name__ == "__main__":
