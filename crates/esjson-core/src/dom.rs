@@ -359,7 +359,8 @@ impl Document {
     }
 
     /// Serializes node `id`, appending to `out`. Iterative: works for any
-    /// depth the parser accepted.
+    /// depth the parser accepted. Every buffer grows fallibly: running out of
+    /// memory is reported as [`WriteError::OutOfMemory`].
     pub fn write(
         &self,
         out: &mut Vec<u8>,
@@ -373,11 +374,21 @@ impl Document {
             next: usize,
             order: Option<Vec<usize>>,
         }
+        // Room for `n` more bytes of output before each write.
+        let room = |out: &mut Vec<u8>, n: usize| out.try_reserve(n).map_err(|_| WriteError::OutOfMemory);
         let mut stack: Vec<Frame> = Vec::new();
         let mut pending = Some(id);
         loop {
             if let Some(cur) = pending.take() {
                 let node = *self.nodes.get(cur).ok_or(WriteError::InvalidNode)?;
+                room(
+                    out,
+                    match node {
+                        Node::BigInt { len, .. } => len as usize,
+                        Node::Str { .. } => 0,       // makes its own room
+                        _ => number::MAX_NUMBER_LEN, // literals, numbers, brackets
+                    },
+                )?;
                 match node {
                     Node::Null => out.extend_from_slice(b"null"),
                     Node::Bool(true) => out.extend_from_slice(b"true"),
@@ -390,7 +401,9 @@ impl Document {
                         }
                         number::write_f64_repr(out, v)
                     }
-                    Node::Str { off, len } => escape::write_str_utf8(out, self.bytes(off, len), opts.ascii_only),
+                    Node::Str { off, len } => {
+                        escape::try_write_str_utf8(out, self.bytes(off, len), opts.ascii_only, room)?
+                    }
                     Node::Array { len: 0, .. } => out.extend_from_slice(b"[]"),
                     Node::Object { len: 0, .. } => out.extend_from_slice(b"{}"),
                     Node::Array { .. } | Node::Object { .. } => {
@@ -401,7 +414,9 @@ impl Document {
                         out.push(if is_obj { b'{' } else { b'[' });
                         let order = if is_obj && opts.sort_keys {
                             let n = self.len(cur).unwrap_or(0);
-                            let mut idx: Vec<usize> = (0..n).collect();
+                            let mut idx: Vec<usize> = Vec::new();
+                            idx.try_reserve_exact(n).map_err(|_| WriteError::OutOfMemory)?;
+                            idx.extend(0..n);
                             // Byte order of UTF-8 == code point order == Python's str order.
                             idx.sort_by(|&a, &b| {
                                 let ka = self.object_entry(cur, a).and_then(|(k, _)| self.str_bytes(k));
@@ -412,6 +427,7 @@ impl Document {
                         } else {
                             None
                         };
+                        stack.try_reserve(1).map_err(|_| WriteError::OutOfMemory)?;
                         stack.push(Frame { id: cur, next: 0, order });
                     }
                 }
@@ -422,24 +438,31 @@ impl Document {
             };
             let n = self.len(top.id).unwrap_or(0);
             if top.next < n {
+                let i = top.order.as_ref().map_or(top.next, |o| o[top.next]);
+                let key = match self.object_entry(top.id, i) {
+                    Some((k, _)) => Some(self.str_bytes(k).ok_or(WriteError::InvalidNode)?),
+                    None => None,
+                };
+                room(out, layout.item_separator_len(depth))?;
                 if top.next == 0 {
                     layout.newline(out, depth);
                 } else {
                     layout.item_separator(out, depth);
                 }
-                let i = top.order.as_ref().map_or(top.next, |o| o[top.next]);
                 top.next += 1;
-                match self.object_entry(top.id, i) {
-                    Some((k, v)) => {
-                        let kb = self.str_bytes(k).ok_or(WriteError::InvalidNode)?;
-                        escape::write_str_utf8(out, kb, opts.ascii_only);
+                match (self.object_entry(top.id, i), key) {
+                    (Some((_, v)), Some(kb)) => {
+                        escape::try_write_str_utf8(out, kb, opts.ascii_only, room)?;
+                        room(out, layout.key_sep.len())?;
                         out.extend_from_slice(layout.key_sep);
                         pending = Some(v);
                     }
-                    None => pending = Some(self.array_get(top.id, i).ok_or(WriteError::InvalidNode)?),
+                    (Some(_), None) => return Err(WriteError::InvalidNode),
+                    (None, _) => pending = Some(self.array_get(top.id, i).ok_or(WriteError::InvalidNode)?),
                 }
             } else {
                 let is_obj = matches!(self.nodes.get(top.id), Some(Node::Object { .. }));
+                room(out, layout.newline_len(depth - 1).saturating_add(1))?;
                 stack.pop();
                 layout.newline(out, depth - 1);
                 out.push(if is_obj { b'}' } else { b']' });
@@ -469,6 +492,7 @@ impl Default for WriteOptions {
 
 /// Serialization failure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WriteError {
     /// A node id is invalid.
     InvalidNode,
@@ -481,6 +505,8 @@ pub enum WriteError {
     InvalidState,
     /// A string or key is not valid UTF-8.
     InvalidUtf8,
+    /// The output (or a work buffer) could not grow.
+    OutOfMemory,
 }
 
 #[cfg(test)]

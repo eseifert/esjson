@@ -52,7 +52,7 @@ typedef int esjson_status;
 #define ESJSON_E_DUPLICATE_KEY 15
 #define ESJSON_E_INPUT_TOO_LARGE 16
 #define ESJSON_E_NUMBER_TOO_LONG 17
-#define ESJSON_E_OUT_OF_MEMORY 18 /* a buffer that grows with the input could not be allocated */
+#define ESJSON_E_OUT_OF_MEMORY 18 /* a buffer could not be allocated (parsing or serializing) */
 /* API usage errors. */
 #define ESJSON_E_INVALID_ARGUMENT 100
 #define ESJSON_E_TYPE 101
@@ -157,14 +157,17 @@ typedef struct esjson_write_options {
 } esjson_write_options;
 
 /* Serializes `node`; on success *out is a NUL-terminated buffer of *out_len
- * bytes to be released with esjson_free. `opts` may be NULL (compact). */
+ * bytes to be released with esjson_free. `opts` may be NULL (compact).
+ * ESJSON_E_OUT_OF_MEMORY if the output cannot be allocated. */
 esjson_status esjson_serialize(const esjson_doc *doc, size_t node, const esjson_write_options *opts,
                                char **out, size_t *out_len);
 
 void esjson_free(char *p);
 
 /* Streaming writer: can only produce well-formed JSON. Calls in the wrong
- * order return ESJSON_E_STATE and change nothing. */
+ * order return ESJSON_E_STATE and change nothing; so does a call that runs
+ * out of memory (ESJSON_E_OUT_OF_MEMORY): the writer stays usable.
+ * esjson_writer_new returns NULL on invalid options or out of memory. */
 typedef struct esjson_writer esjson_writer;
 
 esjson_writer *esjson_writer_new(const esjson_write_options *opts);
@@ -180,7 +183,8 @@ esjson_status esjson_writer_begin_array(esjson_writer *w);
 esjson_status esjson_writer_end_array(esjson_writer *w);
 esjson_status esjson_writer_begin_object(esjson_writer *w);
 esjson_status esjson_writer_end_object(esjson_writer *w);
-/* Takes the finished document (ESJSON_E_STATE if incomplete). */
+/* Takes the finished document (ESJSON_E_STATE if incomplete). On
+ * ESJSON_E_OUT_OF_MEMORY the document stays in the writer (retry or free). */
 esjson_status esjson_writer_finish(esjson_writer *w, char **out, size_t *out_len);
 
 #ifdef __cplusplus

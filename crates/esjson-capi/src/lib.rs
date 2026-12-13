@@ -33,6 +33,8 @@ use esjson_core::{Error, ParseError, Writer};
 
 /// Status codes (`esjson_status`). 1..=18 are `esjson_core::ErrorCode`.
 pub const ESJSON_OK: c_int = 0;
+/// A buffer could not be allocated (also returned by the serializers).
+pub const ESJSON_E_OUT_OF_MEMORY: c_int = esjson_core::ErrorCode::OutOfMemory as c_int;
 /// An argument is NULL or out of range.
 pub const ESJSON_E_INVALID_ARGUMENT: c_int = 100;
 /// The node does not have the requested type.
@@ -564,16 +566,25 @@ pub unsafe extern "C" fn esjson_object_find(
     d.object_find(node, k).unwrap_or(ESJSON_INVALID_NODE)
 }
 
-struct WriteCfg {
+/// Write options read from `EsjsonWriteOptions`; the strings are borrowed
+/// from the caller for the duration of the call (nothing is copied).
+struct WriteCfg<'a> {
     opts: WriteOptions,
-    indent: Option<Vec<u8>>,
-    item_sep: Vec<u8>,
-    key_sep: Vec<u8>,
+    indent: Option<&'a [u8]>,
+    item_sep: &'a [u8],
+    key_sep: &'a [u8],
 }
 
-unsafe fn write_cfg(o: *const EsjsonWriteOptions) -> Option<WriteCfg> {
-    let mut cfg =
-        WriteCfg { opts: WriteOptions::default(), indent: None, item_sep: b",".to_vec(), key_sep: b":".to_vec() };
+impl WriteCfg<'_> {
+    fn layout(&self) -> Layout<'_> {
+        Layout { indent: self.indent, item_sep: self.item_sep, key_sep: self.key_sep }
+    }
+}
+
+/// # Safety
+/// `o` is NULL or points to options whose strings stay valid for `'a`.
+unsafe fn write_cfg<'a>(o: *const EsjsonWriteOptions) -> Option<WriteCfg<'a>> {
+    let mut cfg = WriteCfg { opts: WriteOptions::default(), indent: None, item_sep: b",", key_sep: b":" };
     if o.is_null() {
         return Some(cfg);
     }
@@ -592,26 +603,36 @@ unsafe fn write_cfg(o: *const EsjsonWriteOptions) -> Option<WriteCfg> {
     }
     if !o.indent.is_null() {
         // SAFETY: caller contract.
-        cfg.indent = Some(unsafe { slice(o.indent, o.indent_len) }?.to_vec());
+        cfg.indent = Some(unsafe { slice(o.indent, o.indent_len) }?);
     }
     if !o.item_sep.is_null() {
         // SAFETY: caller contract.
-        cfg.item_sep = unsafe { slice(o.item_sep, o.item_sep_len) }?.to_vec();
+        cfg.item_sep = unsafe { slice(o.item_sep, o.item_sep_len) }?;
     }
     if !o.key_sep.is_null() {
         // SAFETY: caller contract.
-        cfg.key_sep = unsafe { slice(o.key_sep, o.key_sep_len) }?.to_vec();
+        cfg.key_sep = unsafe { slice(o.key_sep, o.key_sep_len) }?;
     }
     Some(cfg)
 }
 
-/// Hands a byte buffer to C: NUL terminated, freed with `esjson_free`.
-fn export_buffer(mut v: Vec<u8>, out: *mut *mut c_char, out_len: *mut usize) {
+/// Hands a copy of `v` to C: NUL terminated, freed with `esjson_free`.
+/// `ESJSON_E_OUT_OF_MEMORY` (and `*out` unchanged) if the copy cannot be
+/// allocated.
+fn export_buffer(v: &[u8], out: *mut *mut c_char, out_len: *mut usize) -> c_int {
     let len = v.len();
-    // Header with the allocation size, so esjson_free needs no length.
-    let mut buf = Vec::with_capacity(len + 1 + HEADER);
-    buf.extend_from_slice(&(len + 1 + HEADER).to_ne_bytes());
-    buf.append(&mut v);
+    let Some(total) = len.checked_add(1 + HEADER) else {
+        return ESJSON_E_OUT_OF_MEMORY;
+    };
+    // Header with the allocation size, so esjson_free needs no length. The
+    // allocation has exactly `total` bytes (try_reserve_exact on an empty
+    // vector), so into_boxed_slice does not reallocate.
+    let mut buf = Vec::new();
+    if buf.try_reserve_exact(total).is_err() {
+        return ESJSON_E_OUT_OF_MEMORY;
+    }
+    buf.extend_from_slice(&total.to_ne_bytes());
+    buf.extend_from_slice(v);
     buf.push(0);
     let boxed = buf.into_boxed_slice();
     let p = Box::into_raw(boxed) as *mut u8;
@@ -623,6 +644,7 @@ fn export_buffer(mut v: Vec<u8>, out: *mut *mut c_char, out_len: *mut usize) {
             *out_len = len;
         }
     }
+    ESJSON_OK
 }
 
 const HEADER: usize = core::mem::size_of::<usize>();
@@ -652,6 +674,8 @@ fn write_status(e: WriteError) -> c_int {
         WriteError::DepthLimit => ESJSON_E_DEPTH,
         WriteError::InvalidState => ESJSON_E_STATE,
         WriteError::InvalidUtf8 => ESJSON_E_UTF8,
+        WriteError::OutOfMemory => ESJSON_E_OUT_OF_MEMORY,
+        _ => ESJSON_E_INTERNAL,
     }
 }
 
@@ -675,19 +699,16 @@ pub unsafe extern "C" fn esjson_serialize(
         let (Some(d), Some(cfg)) = (unsafe { doc_ref(doc) }, unsafe { write_cfg(opts) }) else {
             return ESJSON_E_INVALID_ARGUMENT;
         };
-        let layout = Layout { indent: cfg.indent.as_deref(), item_sep: &cfg.item_sep, key_sep: &cfg.key_sep };
-        match d.serialize(node, &layout, &cfg.opts) {
-            Ok(v) => {
-                export_buffer(v, out, out_len);
-                ESJSON_OK
-            }
+        match d.serialize(node, &cfg.layout(), &cfg.opts) {
+            Ok(v) => export_buffer(&v, out, out_len),
             Err(e) => write_status(e),
         }
     })
 }
 
 /// Creates a streaming writer (`opts` may be NULL: compact output).
-/// Returns NULL on invalid options. Free with `esjson_writer_free`.
+/// Returns NULL on invalid options or when out of memory. Free with
+/// `esjson_writer_free`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn esjson_writer_new(opts: *const EsjsonWriteOptions) -> *mut EsjsonWriter {
     ffi(ptr::null_mut(), || {
@@ -695,8 +716,10 @@ pub unsafe extern "C" fn esjson_writer_new(opts: *const EsjsonWriteOptions) -> *
         let Some(cfg) = (unsafe { write_cfg(opts) }) else {
             return ptr::null_mut();
         };
-        let w = Writer::new(cfg.opts, cfg.indent.as_deref(), &cfg.item_sep, &cfg.key_sep);
-        Box::into_raw(Box::new(EsjsonWriter { w }))
+        match Writer::try_new(cfg.opts, cfg.indent, cfg.item_sep, cfg.key_sep) {
+            Ok(w) => Box::into_raw(Box::new(EsjsonWriter { w })),
+            Err(_) => ptr::null_mut(),
+        }
     })
 }
 
@@ -788,7 +811,8 @@ pub unsafe extern "C" fn esjson_writer_end_object(w: *mut EsjsonWriter) -> c_int
 
 /// Takes the finished document (`ESJSON_E_STATE` if incomplete). On
 /// success `*out` must be freed with `esjson_free`; the writer can then
-/// only be freed.
+/// only be freed. If the copy cannot be allocated
+/// (`ESJSON_E_OUT_OF_MEMORY`), the document stays in the writer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn esjson_writer_finish(
     w: *mut EsjsonWriter,
@@ -800,13 +824,13 @@ pub unsafe extern "C" fn esjson_writer_finish(
     }
     // SAFETY: non-null.
     unsafe { *out = ptr::null_mut() };
-    let mut result = None;
-    let st = with_writer(w, |w| {
-        result = w.take_output();
-        if result.is_some() { Ok(()) } else { Err(WriteError::InvalidState) }
-    });
-    if let Some(v) = result {
-        export_buffer(v, out, out_len);
-    }
-    st
+    with_writer(w, |w| {
+        let v = w.output().ok_or(WriteError::InvalidState)?;
+        if export_buffer(v, out, out_len) != ESJSON_OK {
+            // The document stays in the writer: finish can be retried.
+            return Err(WriteError::OutOfMemory);
+        }
+        w.take_output();
+        Ok(())
+    })
 }

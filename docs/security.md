@@ -35,13 +35,13 @@ Goals, in order: no memory-safety violation; never accept or produce something t
 | integer digits | `sys.get_int_max_str_digits()` (4300) | `ValueError`, same as `int()`; prevents quadratic conversion (CVE-2020-10735) |
 | key cache | 1024 slots × keys ≤ 64 bytes, per call; plus one process-wide cache of the same size (GIL builds, inputs ≤ 64 KiB) | direct mapped: O(1) per key even for colliding keys (no hash flooding); every hit is verified by comparing the full key bytes |
 | circular references | ancestor set: linear scan for 32 levels, hash set beyond | O(1) per container even for deep structures |
-| memory | what the allocator grants | `MemoryError` (C API parsing: `ESJSON_E_OUT_OF_MEMORY`) instead of aborting the process |
+| memory | what the allocator grants | `MemoryError` (C API: `ESJSON_E_OUT_OF_MEMORY`) instead of aborting the process |
 
 The C API additionally offers `max_int_digits`, a duplicate-key check (`ESJSON_PARSE_REJECT_DUPLICATE_KEYS`) and rejects lone surrogates and NaN by default (strict RFC 8259); input larger than 2 GiB is rejected.
 
 Memory use is proportional to the input: building Python objects for a large valid document needs a multiple of its size (as with every JSON library). **Limit the input size in your application** (e.g. the HTTP body size).
 
-Running out of memory raises `MemoryError` instead of aborting the process (Rust's default reaction to a failed allocation). Every buffer whose size depends on the input or output grows fallibly (`try_reserve`): the `dumps` output, the parser's scratch buffers and container stack, the `loads` value stack, and the nodes and strings of a C API document. `dumps` makes room before each list or dict item and before every write of unbounded size, using upper bounds of what the core writers append (unit tests check that the writers never grow a buffer reserved with these bounds). A test runs `dumps` and `loads` under an address-space limit (`RLIMIT_AS`). Allocations of small fixed size, and the C API's streaming writer and document serializer, still abort when the allocator fails.
+Running out of memory raises `MemoryError` (C API: `ESJSON_E_OUT_OF_MEMORY`) instead of aborting the process, which is Rust's default reaction to a failed allocation. Every buffer whose size depends on the input or output grows fallibly (`try_reserve`): the `dumps` output, the parser's scratch buffers and container stack, the `loads` value stack, the nodes and strings of a C API document, and the output of the C API's serializer and streaming writer. The writers make room before each write, using upper bounds of what the core writers append (unit tests check that the writers never grow a buffer reserved with these bounds); strings longer than 16 KiB are escaped piece by piece, so the room made never exceeds what is written by more than about 100 KB. A streaming-writer call that runs out of memory leaves the writer unchanged. Tests run `dumps` and `loads` under an address-space limit (`RLIMIT_AS`), and the C API under AddressSanitizer with allocations above 64 MiB failing. Only allocations of small fixed size (for example a writer or document handle) still abort when the allocator fails.
 
 ### No parser differentials
 
@@ -55,7 +55,7 @@ esjson accepts exactly what `json.loads` accepts and produces exactly what `json
 ### Testing
 
 * `cargo test` (core and C API), Miri on the core in CI.
-* C API tests compiled with AddressSanitizer and UndefinedBehaviorSanitizer (`tests/c/run.sh`).
+* C API tests compiled with AddressSanitizer and UndefinedBehaviorSanitizer (`tests/c/run.sh`), including running out of memory: allocations above 64 MiB fail, and every call must report `ESJSON_E_OUT_OF_MEMORY`, leak nothing and leave writers usable.
 * Fuzzing with cargo-fuzz/libFuzzer (`fuzz/`): parser (with every option combination), the code-unit parser against the UTF-8 parser (same values and error positions for Latin-1, UCS-2 and UCS-4 input; arbitrary UCS-2 with lone surrogates), serialize→parse fixed points, streaming writer state machine, float formatting/parsing against std. CI runs a smoke pass on every change.
 * Python tests on CPython 3.10–3.15 including free-threaded builds, on Linux, macOS and Windows, with and without the layout fast paths, plus CPython's own `test_json` suite run against esjson (`tests/cpython/run_test_json.py`).
 
