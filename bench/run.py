@@ -115,11 +115,18 @@ def adapter(lib: str, op: str):
     if lib == "yyjson":
         m = importlib.import_module("yyjson")
         return {"loads_str": m.loads, "loads_bytes": m.loads, "dumps_str": m.dumps}.get(op)
+    if lib == "pyrjson":  # imported as rjson
+        m = importlib.import_module("rjson")
+        return {"loads_str": m.loads, "loads_bytes": m.loads, "dumps_str": m.dumps_str,
+                "dumps_bytes": m.dumps}.get(op)
+    if lib == "yjson":
+        m = importlib.import_module("yjson")
+        return {"loads_str": m.loads, "loads_bytes": m.loads, "dumps_bytes": m.dumps}.get(op)
     raise KeyError(lib)
 
 
 LIBS = ["json", "esjson", "esjson-utf8", "orjson", "msgspec", "ujson", "simplejson", "rapidjson",
-        "pysimdjson", "fastsimdjson", "ssrjson", "yyjson"]
+        "pysimdjson", "fastsimdjson", "ssrjson", "yyjson", "pyrjson", "yjson"]
 DIST = {"json": None, "esjson": None, "esjson-utf8": None, "rapidjson": "python-rapidjson",
         "pysimdjson": "pysimdjson"}
 OPS = ["loads_str", "loads_bytes", "dumps_str", "dumps_bytes"]

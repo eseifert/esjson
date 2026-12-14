@@ -60,34 +60,34 @@ orjson and msgspec only serialize to `bytes`, so they appear only in the last ro
 
 Measured with [`bench/compat_matrix.py`](bench/compat_matrix.py): each library is called through the stdlib API and must produce exactly what `json` produces.
 
-| check | json 3.14 | esjson 0.2.0 | orjson 3.13.0 | ujson 6.1.0 | simplejson 4.3.0 | rapidjson 1.26 | fastsimdjson 2.2.0 | ssrjson 0.0.27 | yyjson 4.0.6 | pysimdjson 8.0.0 |
-|---|---|---|---|---|---|---|---|---|---|---|
-| `dumps()` output identical | ✅ | ✅ | ❌ | ❌ | ✅ | ❌ | ✅ | ❌ | ❌ | ✅ |
-| `indent=2` | ✅ | ✅ | ❌ | ❌ | ✅ | ❌ | ✅ | ❌ | ❌ | ✅ |
-| `sort_keys=True` | ✅ | ✅ | ❌ | ❌ | ✅ | ❌ | ✅ | ❌ | ❌ | ✅ |
-| `ensure_ascii=False` | ✅ | ✅ | ❌ | ❌ | ✅ | ❌ | ✅ | ❌ | ❌ | ✅ |
-| `separators=(',', ':')` | ✅ | ✅ | ❌ | ❌ | ✅ | ❌ | ✅ | ❌ | ❌ | ✅ |
-| `default=` | ✅ | ✅ | ❌ | ❌ | ✅ | ❌ | ✅ | ❌ | ❌ | ✅ |
-| `cls=` (JSONEncoder subclass) | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ | ✅ | ❌ | ❌ | ✅ |
-| non-str keys (`{1: 2}`) | ✅ | ✅ | ❌ | ❌ | ✅ | ❌ | ✅ | ❌ | ❌ | ✅ |
-| NaN/Infinity output | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ | ✅ | ❌ | ❌ | ✅ |
-| `allow_nan=False` raises ValueError | ✅ | ✅ | ❌ | ❌ | ✅ | ✅ | ✅ | ❌ | ❌ | ✅ |
-| unsupported type raises TypeError | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ |
-| `loads()` result identical | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ |
-| `loads(bytes)` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ |
-| `loads` big int (> 64 bit) | ✅ | ✅ | ❌ | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ |
-| `loads` NaN/Infinity | ✅ | ✅ | ❌ | ✅ | ❌ | ✅ | ✅ | ✅ | ❌ | ❌ |
-| `object_hook=` | ✅ | ✅ | ❌ | ❌ | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
-| `object_pairs_hook=` | ✅ | ✅ | ❌ | ❌ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
-| `parse_float=Decimal` | ✅ | ✅ | ❌ | ❌ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
-| `parse_int=` | ✅ | ✅ | ❌ | ❌ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
-| invalid input raises `json.JSONDecodeError` | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ | ✅ | ❌ | ❌ | ❌ |
-| lone surrogate `"\ud800"` | ✅ | ✅ | ❌ | ✅ | ✅ | ❌ | ✅ | ❌ | ❌ | ❌ |
-| **passed** | **21/21** | **21/21** | **4/21** | **6/21** | **17/21** | **7/21** | **17/21** | **3/21** | **1/21** | **13/21** |
+| check | json 3.14 | esjson 0.2.0 | orjson 3.13.0 | ujson 6.1.0 | simplejson 4.3.0 | rapidjson 1.26 | fastsimdjson 2.2.0 | ssrjson 0.0.27 | yyjson 4.0.6 | pysimdjson 8.0.0 | pyrjson 0.4.0 | yjson 0.3.3 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `dumps()` output identical | ✅ | ✅ | ❌ | ❌ | ✅ | ❌ | ✅ | ❌ | ❌ | ✅ | ❌ | ❌ |
+| `indent=2` | ✅ | ✅ | ❌ | ❌ | ✅ | ❌ | ✅ | ❌ | ❌ | ✅ | ❌ | ❌ |
+| `sort_keys=True` | ✅ | ✅ | ❌ | ❌ | ✅ | ❌ | ✅ | ❌ | ❌ | ✅ | ❌ | ❌ |
+| `ensure_ascii=False` | ✅ | ✅ | ❌ | ❌ | ✅ | ❌ | ✅ | ❌ | ❌ | ✅ | ❌ | ❌ |
+| `separators=(',', ':')` | ✅ | ✅ | ❌ | ❌ | ✅ | ❌ | ✅ | ❌ | ❌ | ✅ | ❌ | ❌ |
+| `default=` | ✅ | ✅ | ❌ | ❌ | ✅ | ❌ | ✅ | ❌ | ❌ | ✅ | ❌ | ❌ |
+| `cls=` (JSONEncoder subclass) | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ | ✅ | ❌ | ❌ | ✅ | ❌ | ❌ |
+| non-str keys (`{1: 2}`) | ✅ | ✅ | ❌ | ❌ | ✅ | ❌ | ✅ | ❌ | ❌ | ✅ | ❌ | ❌ |
+| NaN/Infinity output | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ | ✅ | ❌ | ❌ | ✅ | ❌ | ❌ |
+| `allow_nan=False` raises ValueError | ✅ | ✅ | ❌ | ❌ | ✅ | ✅ | ✅ | ❌ | ❌ | ✅ | ✅ | ❌ |
+| unsupported type raises TypeError | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ | ✅ | ✅ |
+| `loads()` result identical | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ | ✅ |
+| `loads(bytes)` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ | ✅ |
+| `loads` big int (> 64 bit) | ✅ | ✅ | ❌ | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ | ✅ | ❌ |
+| `loads` NaN/Infinity | ✅ | ✅ | ❌ | ✅ | ❌ | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
+| `object_hook=` | ✅ | ✅ | ❌ | ❌ | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| `object_pairs_hook=` | ✅ | ✅ | ❌ | ❌ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| `parse_float=Decimal` | ✅ | ✅ | ❌ | ❌ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| `parse_int=` | ✅ | ✅ | ❌ | ❌ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| invalid input raises `json.JSONDecodeError` | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ | ✅ | ❌ | ❌ | ❌ | ✅ | ✅ |
+| lone surrogate `"\ud800"` | ✅ | ✅ | ❌ | ✅ | ✅ | ❌ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| **passed** | **21/21** | **21/21** | **4/21** | **6/21** | **17/21** | **7/21** | **17/21** | **3/21** | **1/21** | **13/21** | **6/21** | **4/21** |
 
-Measured on CPython 3.14 with the versions in [`bench/requirements.txt`](bench/requirements.txt) (2026-12-13).
+Measured on CPython 3.14 with the versions in [`bench/requirements.txt`](bench/requirements.txt) (2026-12-14).
 
-No other library we found combines full stdlib compatibility with a Rust/memory-safe core; the closest drop-in candidates are `simplejson` (the stdlib's ancestor; Python with C speed-ups, not faster than `json` in our benchmarks) and `fastsimdjson` (C++ on simdjson; no decoding hooks). `orjson`, `msgspec`, `ujson` and `ssrjson` are fast but have their own APIs and output conventions.
+No other library we found combines full stdlib compatibility with a Rust/memory-safe core; the closest drop-in candidates are `simplejson` (the stdlib's ancestor; Python with C speed-ups, not faster than `json` in our benchmarks) and `fastsimdjson` (C++ on simdjson; no decoding hooks). `orjson`, `msgspec`, `ujson`, `ssrjson`, `pyrjson` (Rust, like esjson) and `yjson` (Mojo) are fast but have their own APIs and output conventions (`dumps` returns compact UTF-8 `bytes` in orjson, msgspec, pyrjson and yjson).
 
 ## Security
 

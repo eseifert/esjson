@@ -35,6 +35,8 @@ LIBS = {
     "ssrjson": "ssrjson",
     "yyjson": "yyjson",
     "pysimdjson": "simdjson",
+    "pyrjson": "rjson",
+    "yjson": "yjson",
 }
 
 SAMPLE = {"name": "esjson é€😀", "n": [1, -2, 3.5, 1e16, 0.1, 12345678901234], "ok": True, "none": None,
