@@ -241,6 +241,13 @@ def loads(s, *, cls=None, object_hook=None, parse_float=None, parse_int=None,
         flags = _L_STRICT if kw.get("strict", True) else 0
         return _native_loads(s, flags, hooks)
 
+    # json.loads' own preprocessing, before the decoder class is involved:
+    # a BOM in a str is an error, bytes are decoded.
+    if isinstance(s, str):
+        if s.startswith("\ufeff"):
+            raise JSONDecodeError("Unexpected UTF-8 BOM (decode using utf-8-sig)", s, 0)
+    else:
+        s = _normalize_input(s)
     if cls is None:
         cls = JSONDecoder
     if object_hook is not None:
@@ -261,8 +268,6 @@ def loads(s, *, cls=None, object_hook=None, parse_float=None, parse_int=None,
         if cfg is not None:
             return _native_loads(s, cfg[0], cfg[1])
         return dec.decode(_normalize_input(s))
-    if not isinstance(s, str):
-        s = _normalize_input(s)
     return cls(**kw).decode(s)
 
 

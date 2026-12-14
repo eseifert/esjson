@@ -115,6 +115,22 @@ def test_digit_runs(n, check_loads):
         check_loads(s.encode())
 
 
+def test_input_checks_come_first_with_custom_decoder(check_loads):
+    # json.loads rejects a BOM and wrong types before the decoder class is
+    # involved; delegated calls (custom cls, no native backend) must too.
+    class D(json.JSONDecoder):
+        def decode(self, s, *args, **kwargs):
+            return super().decode(s, *args, **kwargs)
+
+    class S(str):
+        pass
+
+    for doc in ("\ufeff[1]", S("\ufeff[1]"), b"\xef\xbb\xbf[1]", "[1]", S("[1]"), 1, None):
+        check_loads(doc, cls=D)
+        check_loads(doc, cls=D, object_hook=dict)
+        check_loads(doc, cls=D, no_such_option=1)  # the input error comes first
+
+
 def test_types_and_strict(check_loads):
     for bad in (None, 1, 1.5, [], memoryview(b"1"), object()):
         check_loads(bad)

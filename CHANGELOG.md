@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+
+- `loads` with a custom decoder class reports a BOM and wrong input types like `json.loads` (it said "Expecting value").
+
 ### Changed
 
 - `loads` of `bytes` is up to 33% faster on non-ASCII text: UTF-8 is checked while strings are created instead of in a separate pass.
