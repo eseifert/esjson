@@ -22,8 +22,8 @@ The same workflow runs without publishing on pull requests that touch packaging 
 
 ## Checklist
 
-1. Set the new version in `Cargo.toml` (`workspace.package.version`), in the `esjson-core` dependency of `crates/esjson-capi/Cargo.toml`, in `pyproject.toml` and in `python/esjson/__init__.py` (`__version__`), then run `cargo update -w` for `Cargo.lock`. `scripts/release.py check` confirms that they agree; CI runs it on every push.
-2. In `CHANGELOG.md`, rename `[Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD`, start a new empty `[Unreleased]` section and update the links at the bottom. The section becomes the text of the GitHub release.
+1. Set the new version in `Cargo.toml` (`workspace.package.version`), in the `esjson-core` dependency of `crates/esjson-capi/Cargo.toml`, in `pyproject.toml` and in `python/esjson/__init__.py` (`__version__`), then run `cargo update -w` for `Cargo.lock` and `(cd fuzz && cargo +nightly update -w)` for `fuzz/Cargo.lock`. In `README.md`, set the version in the status line and regenerate the compatibility tables with the new version (`bench/compat_matrix.py` and `--summary`). `scripts/release.py check` confirms that all of them agree and that `CHANGELOG.md` is in order; CI runs it on every push.
+2. In `CHANGELOG.md`, rename `[Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD`, start a new empty `[Unreleased]` section and update the links at the bottom (`[Unreleased]` compares `vX.Y.Z...HEAD`). The section becomes the text of the GitHub release.
 3. Commit (`Release X.Y.Z`), push to `main` and wait for CI. Optionally run the wheels workflow on `main` (`gh workflow run wheels.yml --ref main`).
 4. Check and tag the release commit on `main`: `scripts/release.py check --tag vX.Y.Z`, then `git tag -s vX.Y.Z -m "esjson X.Y.Z"` and `git push origin vX.Y.Z`.
 5. Afterwards, look at the PyPI page, crates.io, docs.rs and the GitHub release.

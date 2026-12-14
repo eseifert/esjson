@@ -5,9 +5,14 @@
     scripts/release.py notes X.Y.Z           # print the CHANGELOG.md section of a release
 
 `check` compares the Cargo workspace version, the version of the esjson-core
-dependency of esjson-capi, Cargo.lock, pyproject.toml and esjson.__version__.
-With --tag it also requires the tag to be "v" + that version and CHANGELOG.md
-to have a dated section and a link for it, as a release needs both.
+dependency of esjson-capi, both lock files (Cargo.lock, fuzz/Cargo.lock),
+pyproject.toml, esjson.__version__, and the version README.md states (its
+status line and its compatibility tables). It also checks the structure of
+CHANGELOG.md: an [Unreleased] section first, the newest dated section for the
+current version, a link reference for every version. With --tag it also
+requires the tag to be "v" + that version, a non-empty dated section for it,
+and the [Unreleased] link to compare from the tag, as a release needs all of
+them.
 """
 
 from __future__ import annotations
@@ -30,6 +35,7 @@ def read(path: str) -> str:
 def versions() -> dict[str, str | None]:
     lock = tomllib.loads(read("Cargo.lock"))
     locked = {p["name"]: p["version"] for p in lock["package"]}
+    fuzz_locked = {p["name"]: p["version"] for p in tomllib.loads(read("fuzz/Cargo.lock"))["package"]}
     capi = tomllib.loads(read("crates/esjson-capi/Cargo.toml"))
     init = re.search(r'^__version__ = "([^"]+)"', read("python/esjson/__init__.py"), re.MULTILINE)
     return {
@@ -39,7 +45,42 @@ def versions() -> dict[str, str | None]:
         "Cargo.lock (esjson-capi)": locked.get("esjson-capi"),
         "pyproject.toml (project.version)": tomllib.loads(read("pyproject.toml"))["project"]["version"],
         "python/esjson/__init__.py (__version__)": init.group(1) if init else None,
+        "fuzz/Cargo.lock (esjson-core)": fuzz_locked.get("esjson-core"),
+        "fuzz/Cargo.lock (esjson-capi)": fuzz_locked.get("esjson-capi"),
+        **readme_versions(),
     }
+
+
+def readme_versions() -> dict[str, str | None]:
+    """The versions README.md states: its status line and the esjson column
+    of each compatibility table (regenerated with bench/compat_matrix.py)."""
+    text = read("README.md")
+    status = re.search(r"^> Status: .*\((\d+\.\d+\.\d+)\)", text, re.MULTILINE)
+    found = {"README.md (status line)": status.group(1) if status else None}
+    tables = re.findall(r"^\|[^\n]*\| esjson (\d+\.\d+\.\d+) \|", text, re.MULTILINE)
+    if not tables:
+        found["README.md (compatibility tables)"] = None
+    for i, v in enumerate(tables, 1):
+        found[f"README.md (compatibility table {i})"] = v
+    return found
+
+
+def changelog_problems(version: str) -> list[str]:
+    """Structure of CHANGELOG.md: [Unreleased] first, the newest dated
+    section for `version` (versions change only in release commits), a link
+    reference for every section."""
+    text = read("CHANGELOG.md")
+    headings = re.findall(r"^## \[([^\]]+)\]( - \d{4}-\d{2}-\d{2})?\s*$", text, re.MULTILINE)
+    problems = []
+    if not headings or headings[0] != ("Unreleased", ""):
+        problems.append("CHANGELOG.md: the first section must be '## [Unreleased]'")
+    dated = [name for name, date in headings if date]
+    if not dated or dated[0] != version:
+        problems.append(f"CHANGELOG.md: the newest dated section is {dated[0] if dated else None!r}, not {version}")
+    for name, _ in headings:
+        if not re.search(rf"^\[{re.escape(name)}\]: https://", text, re.MULTILINE):
+            problems.append(f"CHANGELOG.md: no link reference [{name}]: ...")
+    return problems
 
 
 def changelog_section(version: str) -> tuple[str | None, str | None]:
@@ -60,6 +101,8 @@ def check(tag: str | None) -> int:
     if len(distinct) > 1:
         errors.append("versions differ:\n" + "\n".join(f"  {v:<10} {where}" for where, v in found.items()))
     version = next(iter(distinct)) if len(distinct) == 1 else None
+    if version is not None:
+        errors += changelog_problems(version)
     if tag is not None and version is not None:
         if tag != "v" + version:
             errors.append(f"tag {tag} does not match version {version}")
@@ -68,8 +111,9 @@ def check(tag: str | None) -> int:
             errors.append(f"CHANGELOG.md: no '## [{version}] - YYYY-MM-DD' section")
         elif not body:
             errors.append(f"CHANGELOG.md: the section of {version} is empty")
-        if not re.search(rf"^\[{re.escape(version)}\]: https://", read("CHANGELOG.md"), re.MULTILINE):
-            errors.append(f"CHANGELOG.md: no link reference [{version}]: ...")
+        unreleased = rf"^\[Unreleased\]: \S+/compare/{re.escape(tag)}\.\.\.HEAD$"
+        if not re.search(unreleased, read("CHANGELOG.md"), re.MULTILINE):
+            errors.append(f"CHANGELOG.md: the [Unreleased] link must compare {tag}...HEAD")
     for e in errors:
         print(e, file=sys.stderr)
     if not errors:

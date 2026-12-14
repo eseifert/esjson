@@ -23,7 +23,7 @@ cargo test --workspace
 cargo +nightly miri test -p esjson-core
 tests/c/run.sh                              # C API under ASan + UBSan
 scripts/check_prose.py                      # docs style
-scripts/release.py check                    # version strings agree
+scripts/release.py check                    # versions agree (build and lock files, README), CHANGELOG.md in order
 uvx zizmor --persona=pedantic .github/      # GitHub Actions security (set GH_TOKEN for online audits)
 python -m pytest                            # differential tests vs. the stdlib
 python tests/cpython/run_test_json.py       # CPython's own test_json suite against esjson
