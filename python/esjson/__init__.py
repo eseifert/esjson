@@ -16,7 +16,12 @@ Calls whose behaviour depends on user code (custom ``cls`` overriding
 reference implementation (UTF-16/32 bytes, invalid UTF-8) are delegated to
 the standard library, so behaviour is identical in every case.
 
-Differences from :mod:`json` (both deliberate, for safety):
+Without the native backend (other interpreters, subinterpreters, a library
+that cannot be loaded, or ``ESJSON_DISABLE_NATIVE=1``) every function is the
+standard library's; :data:`NATIVE` and :data:`NATIVE_ERROR` tell which mode
+is in use and why (docs/compatibility.md).
+
+Differences from :mod:`json` in native mode (both deliberate, for safety):
 
 * Nesting deeper than :func:`get_max_depth` (default 1024) raises
   :class:`RecursionError` instead of depending on the C stack.
@@ -41,8 +46,11 @@ decoder = _json.decoder
 encoder = _json.encoder
 scanner = _json.scanner
 
-#: True when the native backend is in use (False: pure stdlib fallback).
+#: True when the native backend is in use; False: every function behaves
+#: exactly like the standard library's (see docs/compatibility.md).
 NATIVE = _native.available
+#: Why the native backend is not in use (``None`` when it is).
+NATIVE_ERROR = None if NATIVE else str(_native.load_error)
 
 _Signal = _native.Signal
 if NATIVE:
@@ -87,21 +95,31 @@ _D_ASCII, _D_ALLOW_NAN, _D_SORT_KEYS, _D_SKIPKEYS, _D_CHECK_CIRCULAR, _D_BYTES =
 _L_STRICT = 1
 
 
+_max_depth = 1024  # the limit while the native backend is not in use
+
+
 def get_max_depth() -> int:
-    """Maximum nesting depth accepted by :func:`loads` and :func:`dumps`."""
-    return _native.funcs["get_max_depth"]() if NATIVE else _sys.getrecursionlimit()
+    """Maximum nesting depth accepted by :func:`loads` and :func:`dumps`
+    (enforced only by the native backend; see :data:`NATIVE`)."""
+    return _native.funcs["get_max_depth"]() if NATIVE else _max_depth
 
 
 def set_max_depth(depth: int) -> None:
-    """Set the maximum nesting depth (process wide, at least 1)."""
+    """Set the maximum nesting depth (process wide, at least 1). Without the
+    native backend the value is kept but not enforced: the standard library
+    applies its own limits."""
+    global _max_depth
     if not isinstance(depth, int) or depth < 1:
         raise ValueError("depth must be a positive int")
     if NATIVE:
         _native.funcs["set_max_depth"](depth)
+    else:
+        _max_depth = depth
 
 
 def get_key_cache() -> bool:
-    """Whether the process-wide cache of decoded object keys is enabled."""
+    """Whether the process-wide cache of decoded object keys is enabled
+    (always False without the native backend, which has no such cache)."""
     return bool(_native.funcs["get_key_cache"]()) if NATIVE else False
 
 
@@ -390,11 +408,15 @@ def dump(obj, fp, *, skipkeys=False, ensure_ascii=True, check_circular=True,
          default=None, sort_keys=False, **kw):
     """Serialize ``obj`` as a JSON formatted stream to ``fp`` (a
     ``.write()``-supporting file-like object). See :func:`json.dump`."""
-    if cls is None or _fast_encoder_class(cls):
+    if NATIVE and (cls is None or _fast_encoder_class(cls)):
         fp.write(dumps(obj, skipkeys=skipkeys, ensure_ascii=ensure_ascii, check_circular=check_circular,
                        allow_nan=allow_nan, cls=cls, indent=indent, separators=separators,
                        default=default, sort_keys=sort_keys, **kw))
         return
+    # Like json.dump: chunk by chunk from iterencode (without the native
+    # backend, or for encoder classes that need the reference implementation).
+    if cls is None:
+        cls = JSONEncoder
     iterable = cls(skipkeys=skipkeys, ensure_ascii=ensure_ascii, check_circular=check_circular,
                    allow_nan=allow_nan, indent=indent, separators=separators, default=default,
                    sort_keys=sort_keys, **kw).iterencode(obj)

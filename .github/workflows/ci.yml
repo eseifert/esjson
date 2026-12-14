@@ -133,6 +133,9 @@ jobs:
       - name: Same tests with the layout fast paths disabled
         run: python -m pytest tests/python -q
         env: { ESJSON_TEST_INSTALLED: "1", ESJSON_NO_FASTPATH: "1" }
+      - name: Same tests without the native backend (stdlib fallback)
+        run: python -m pytest tests/python -q
+        env: { ESJSON_TEST_INSTALLED: "1", ESJSON_DISABLE_NATIVE: "1" }
       - name: CPython's own test_json suite against the installed esjson
         run: python tests/cpython/run_test_json.py
         env: { ESJSON_TEST_INSTALLED: "1" }

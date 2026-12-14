@@ -21,6 +21,60 @@ def test_api_surface():
     assert esjson.decoder.JSONDecodeError is json.JSONDecodeError
 
 
+@pytest.mark.skipif(esjson.NATIVE, reason="fallback mode (ESJSON_DISABLE_NATIVE=1)")
+def test_fallback_mode_is_the_stdlib():
+    # Without the native backend: the reason is public, the depth limit is
+    # kept but not enforced, there is no key cache, dump() writes like
+    # json.dump (chunk by chunk).
+    assert esjson.NATIVE_ERROR
+    old = esjson.get_max_depth()
+    try:
+        esjson.set_max_depth(10)
+        assert esjson.get_max_depth() == 10
+        deep = "[" * 50 + "]" * 50
+        assert esjson.loads(deep) == json.loads(deep)
+    finally:
+        esjson.set_max_depth(old)
+    esjson.set_key_cache(True)
+    assert esjson.get_key_cache() is False
+    writes = []
+
+    class W:
+        def write(self, s):
+            writes.append(s)
+
+    esjson.dump({"a": [1, 2]}, W())
+    expected = []
+    json.dump({"a": [1, 2]}, type("W", (), {"write": lambda self, s: expected.append(s)})())
+    assert writes == expected
+
+
+def test_native_switches():
+    # ESJSON_DISABLE_NATIVE forces the fallback; ESJSON_REQUIRE_NATIVE turns
+    # an unavailable backend into an ImportError; both are ignored under -I.
+    code = "import esjson; print(esjson.NATIVE, esjson.NATIVE_ERROR)"
+    pkg = os.path.dirname(os.path.dirname(os.path.abspath(esjson.__file__)))
+    base = dict(os.environ, PYTHONPATH=pkg)
+    base.pop("ESJSON_DISABLE_NATIVE", None)
+    base.pop("ESJSON_REQUIRE_NATIVE", None)
+
+    def run(*flags, **env):
+        return subprocess.run([sys.executable, *flags, "-c", code], capture_output=True, text=True,
+                              env=dict(base, **env))
+
+    r = run(ESJSON_DISABLE_NATIVE="1")
+    assert r.stdout.strip() == "False disabled by ESJSON_DISABLE_NATIVE", r.stderr
+    r = run(ESJSON_DISABLE_NATIVE="1", ESJSON_REQUIRE_NATIVE="1")
+    assert r.returncode != 0 and "ImportError" in r.stderr and "ESJSON_REQUIRE_NATIVE" in r.stderr
+    if esjson.NATIVE:
+        assert run(ESJSON_REQUIRE_NATIVE="1").stdout.strip() == "True None"
+        # -I ignores the environment (and PYTHONPATH: run from the package's parent).
+        r = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, %r); " % pkg + code],
+                           capture_output=True, text=True, env=dict(base, ESJSON_DISABLE_NATIVE="1"))
+        assert r.stdout.strip() == "True None", r.stderr
+
+
+@pytest.mark.skipif(not esjson.NATIVE, reason="native backend")
 def test_depth_limit():
     old = esjson.get_max_depth()
     try:
@@ -81,6 +135,7 @@ def test_patch_stdlib():
     assert out.stdout.strip() == '{"a": [1, 2.5]}'
 
 
+@pytest.mark.skipif(not esjson.NATIVE, reason="native backend")
 def test_library_path_is_absolute_and_inside_package_or_checkout():
     path = esjson._native.library_path
     assert os.path.isabs(path)

@@ -12,6 +12,7 @@ from typing import IO, Any
 __all__ = ["dump", "dumps", "load", "loads", "JSONDecoder", "JSONDecodeError", "JSONEncoder"]
 __version__: str
 NATIVE: bool
+NATIVE_ERROR: str | None
 
 class JSONDecoder(_StdDecoder): ...
 class JSONEncoder(_StdEncoder): ...

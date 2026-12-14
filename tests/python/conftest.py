@@ -12,8 +12,11 @@ if not os.environ.get("ESJSON_TEST_INSTALLED"):
 
 import esjson  # noqa: E402
 
-if not esjson.NATIVE and not os.environ.get("ESJSON_ALLOW_FALLBACK"):
-    raise RuntimeError(f"esjson native backend not loaded: {esjson._native.load_error}")
+# A missing native backend is an error (a broken build would otherwise only
+# test the stdlib against itself), unless it is disabled on purpose to test
+# the fallback mode (ESJSON_DISABLE_NATIVE=1).
+if not esjson.NATIVE and not os.environ.get("ESJSON_ALLOW_FALLBACK") and not os.environ.get("ESJSON_DISABLE_NATIVE"):
+    raise RuntimeError(f"esjson native backend not loaded: {esjson.NATIVE_ERROR}")
 
 
 def same(a, b):

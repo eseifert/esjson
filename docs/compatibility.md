@@ -61,4 +61,27 @@ Not part of the `json` API, available as `esjson.<name>`:
 * `get_max_depth()`, `set_max_depth(n)` — the nesting limit.
 * `get_key_cache()`, `set_key_cache(enabled)` — the process-wide cache of decoded object keys (see [security.md](security.md)).
 * `patch_stdlib()` — replace `json.loads/load/dumps/dump` process-wide, for libraries that `import json` themselves.
-* `NATIVE` — `True` when the Rust backend is active.
+* `NATIVE` — `True` when the native backend is in use; `NATIVE_ERROR` — why it is not (`None` when it is).
+
+## Native backend and fallback
+
+esjson has two modes. Which one is in use is decided once, at import, and does not change afterwards.
+
+**Native mode** (`esjson.NATIVE is True`): `libesjson` does the work. Calls that need the reference implementation are delegated to the standard library's code, call by call, with identical results: decoder or encoder classes that override `decode`, `raw_decode`, `scan_once`, `encode` or `iterencode`; `bytes` in UTF-16 or UTF-32; invalid UTF-8; unknown keyword arguments (so that the stdlib raises its own `TypeError`). The deliberate differences listed above apply.
+
+**Fallback mode** (`esjson.NATIVE is False`): every function behaves exactly like the standard library of the running interpreter, because it is that implementation; none of the deliberate differences apply (no depth limit of esjson's own, `dump()` writes chunk by chunk like `json.dump`). The extensions keep working: `dumpb()` returns `dumps(...)` encoded like it does in native mode (see `dumpb` above), `get_max_depth()` returns the configured limit, which is not enforced, `get_key_cache()` returns `False` (there is no cache), `set_key_cache()` does nothing, and `patch_stdlib()` installs functions that behave like the stdlib's. No warning is issued; `esjson.NATIVE_ERROR` says why the fallback is in use.
+
+The fallback is used when the native backend cannot be loaded or must not be used:
+
+| condition | `NATIVE_ERROR` (example) |
+|---|---|
+| not CPython (PyPy, GraalPy) | `esjson's native backend requires CPython` |
+| inside a subinterpreter (the backend's state is process-wide) | `esjson's native backend is not available in subinterpreters` |
+| no `libesjson` in the package (or the source checkout) | `libesjson not found` |
+| the library cannot be loaded (`OSError`), was built for another ABI version, or the interpreter lacks a C-API function it needs | the loader's message |
+| `ESJSON_DISABLE_NATIVE` is set | `disabled by ESJSON_DISABLE_NATIVE` |
+
+Only the first library found is tried (`ESJSON_LIBRARY`, then the copy in the package, then a build in the source checkout); if it fails, esjson does not load another one. Two environment variables control the choice; like `ESJSON_LIBRARY` and `ESJSON_NO_FASTPATH`, they are ignored when Python runs with `-E` or `-I`:
+
+* `ESJSON_DISABLE_NATIVE=1` — use the fallback (to compare behaviour, or to rule out the native backend while debugging).
+* `ESJSON_REQUIRE_NATIVE=1` — raise `ImportError` at import (with the reason) instead of falling back, for deployments that must not lose the native backend silently.

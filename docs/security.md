@@ -63,7 +63,7 @@ esjson accepts exactly what `json.loads` accepts and produces exactly what `json
 
 ### Library loading
 
-`_native.py` loads `libesjson` only from an absolute path inside the installed package (or, in a source checkout, from its `target/` directory) — never through the dynamic loader's search path or the current directory. The `ESJSON_LIBRARY` override is ignored when Python runs with `-E`/`-I`. The library verifies the ABI version and the size of the function table before using it, and refuses an incomplete table. Inside subinterpreters the native backend is disabled (stdlib fallback).
+`_native.py` loads `libesjson` only from an absolute path inside the installed package (or, in a source checkout, from its `target/` directory) — never through the dynamic loader's search path or the current directory. The `ESJSON_LIBRARY` override is ignored when Python runs with `-E`/`-I`. The library verifies the ABI version and the size of the function table before using it, and refuses an incomplete table. Inside subinterpreters the native backend is disabled (stdlib fallback). Whenever the backend cannot be used, esjson falls back to the standard library without a warning (`esjson.NATIVE_ERROR` gives the reason); `ESJSON_REQUIRE_NATIVE=1` turns this into an `ImportError` at import, and `ESJSON_DISABLE_NATIVE=1` forces the fallback (both ignored under `-E`/`-I`; see [compatibility.md](compatibility.md#native-backend-and-fallback)).
 
 ### Supply chain
 

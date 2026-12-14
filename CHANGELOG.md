@@ -4,12 +4,18 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- `esjson.NATIVE_ERROR`: why the native backend is not in use (`None` when it is).
+- `ESJSON_DISABLE_NATIVE=1` forces the stdlib fallback; `ESJSON_REQUIRE_NATIVE=1` makes a missing native backend an `ImportError`.
+
 ### Fixed
 
 - `loads` with a custom decoder class reports a BOM and wrong input types like `json.loads` (it said "Expecting value").
 
 ### Changed
 
+- Without the native backend, `dump()` writes chunk by chunk like `json.dump`, and `get_max_depth()` returns the configured limit (not enforced).
 - `loads` of `bytes` is up to 33% faster on non-ASCII text: UTF-8 is checked while strings are created instead of in a separate pass.
 - `loads` shares one `str` between equal short ASCII values of documents from 4 KiB (records: 13% less memory, 5% faster); equal values may now be one object.
 - `loads` reads up to eight digits of a number per step, also the last ones (`canada.json` 4% fewer instructions).

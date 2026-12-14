@@ -408,7 +408,14 @@ def _in_main_interpreter():
     return True
 
 
+def _env(name):
+    """An ESJSON_* switch: set to a non-empty value (ignored under -E/-I)."""
+    return not sys.flags.ignore_environment and bool(os.environ.get(name))
+
+
 def _load():
+    if _env("ESJSON_DISABLE_NATIVE"):
+        raise ImportError("disabled by ESJSON_DISABLE_NATIVE")
     if sys.implementation.name != "cpython":
         raise ImportError("esjson's native backend requires CPython")
     if not _in_main_interpreter():
@@ -455,7 +462,7 @@ def _load():
     raw.cs_begin = _func_addr("PyCriticalSection_Begin")
     raw.cs_end = _func_addr("PyCriticalSection_End")
     raw.unicode_new = _func_addr("PyUnicode_New")
-    if raw.unicode_new and not (not sys.flags.ignore_environment and os.environ.get("ESJSON_NO_FASTPATH")):
+    if raw.unicode_new and not _env("ESJSON_NO_FASTPATH"):
         layout = _probe_layout(offset)
         raw.layout_flags = layout["flags"]
         raw.str_ascii_mask = layout["str_ascii_mask"]
@@ -512,3 +519,5 @@ except (ImportError, OSError, AttributeError) as exc:  # pragma: no cover - depe
     library_path, funcs = None, {}
     available = False
     load_error = exc
+    if _env("ESJSON_REQUIRE_NATIVE"):
+        raise ImportError(f"esjson: the native backend is required (ESJSON_REQUIRE_NATIVE) but unavailable: {exc}") from exc
