@@ -43,7 +43,7 @@ import sys as _sys
 from . import _native
 
 __all__ = ["dump", "dumps", "load", "loads", "JSONDecoder", "JSONDecodeError", "JSONEncoder"]
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 JSONDecodeError = _json.JSONDecodeError
 detect_encoding = _json.detect_encoding

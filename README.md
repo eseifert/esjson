@@ -60,7 +60,7 @@ orjson, msgspec and yjson only serialize to `bytes`, so they appear only in the 
 
 Measured with [`bench/compat_matrix.py`](bench/compat_matrix.py): each library is called through the stdlib API and must produce exactly what `json` produces.
 
-| check | json 3.14 | esjson 0.2.0 | orjson 3.13.0 | ujson 6.1.0 | simplejson 4.3.0 | rapidjson 1.26 | fastsimdjson 2.2.0 | ssrjson 0.0.27 | yyjson 4.0.6 | pysimdjson 8.0.0 | pyrjson 0.4.0 | yjson 0.3.3 |
+| check | json 3.14 | esjson 0.3.0 | orjson 3.13.0 | ujson 6.1.0 | simplejson 4.3.0 | rapidjson 1.26 | fastsimdjson 2.2.0 | ssrjson 0.0.27 | yyjson 4.0.6 | pysimdjson 8.0.0 | pyrjson 0.4.0 | yjson 0.3.3 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | `dumps()` output identical | ✅ | ✅ | ❌ | ❌ | ✅ | ❌ | ✅ | ❌ | ❌ | ✅ | ❌ | ❌ |
 | `indent=2` | ✅ | ✅ | ❌ | ❌ | ✅ | ❌ | ✅ | ❌ | ❌ | ✅ | ❌ | ❌ |

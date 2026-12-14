@@ -4,11 +4,23 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-14
+
 ### Added
 
 - `dumpb` is specified: exactly `dumps(...).encode("utf-8", "surrogatepass")`, same options (no `cls`) and errors (docs/compatibility.md).
 - `esjson.NATIVE_ERROR`: why the native backend is not in use (`None` when it is).
 - `ESJSON_DISABLE_NATIVE=1` forces the stdlib fallback; `ESJSON_REQUIRE_NATIVE=1` makes a missing native backend an `ImportError`.
+
+### Changed
+
+- `dump()` writes pieces of at least 64 KiB as it encodes (memory: ~64 KiB instead of the document) instead of one `write` at the end.
+- `loads` shares one `str` between equal short ASCII values of documents from 4 KiB (records: 13% less memory, 5% faster); equal values may now be one object.
+- Without the native backend, `dump()` writes chunk by chunk like `json.dump`, and `get_max_depth()` returns the configured limit (not enforced).
+- `loads` of `bytes` is up to 33% faster on non-ASCII text: UTF-8 is checked while strings are created instead of in a separate pass.
+- `loads` reads up to eight digits of a number per step, also the last ones (`canada.json` 4% fewer instructions).
+- `dumps`/`dumpb` format floats faster (`canada.json` 6%, `records.json` 4.5%): fewer mispredicted branches.
+- `dumps`/`dumpb` have less overhead per container (`small.json` 5.7%, `twitter.json` 4.8% fewer cycles).
 
 ### Fixed
 
@@ -17,16 +29,6 @@ All notable changes to this project are documented here. The format follows [Kee
 - `inspect.signature` of `loads` and `load` (and the type stubs) show `array_hook` only where the stdlib has it (CPython 3.15+).
 - `dumpb` has the same signature with and without the native backend (no return annotation).
 - `loads` with a custom decoder class reports a BOM and wrong input types like `json.loads` (it said "Expecting value").
-
-### Changed
-
-- `dump()` writes pieces of at least 64 KiB as it encodes (memory: ~64 KiB instead of the document) instead of one `write` at the end.
-- Without the native backend, `dump()` writes chunk by chunk like `json.dump`, and `get_max_depth()` returns the configured limit (not enforced).
-- `loads` of `bytes` is up to 33% faster on non-ASCII text: UTF-8 is checked while strings are created instead of in a separate pass.
-- `loads` shares one `str` between equal short ASCII values of documents from 4 KiB (records: 13% less memory, 5% faster); equal values may now be one object.
-- `loads` reads up to eight digits of a number per step, also the last ones (`canada.json` 4% fewer instructions).
-- `dumps`/`dumpb` format floats faster (`canada.json` 6%, `records.json` 4.5%): fewer mispredicted branches.
-- `dumps`/`dumpb` have less overhead per container (`small.json` 5.7%, `twitter.json` 4.8% fewer cycles).
 
 ## [0.2.0] - 2026-12-13
 
@@ -69,6 +71,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Wheels for Linux (glibc and musl), macOS and Windows on x86-64 and ARM64; other platforms build from the sdist with a Rust toolchain.
 - Rust crates `esjson-core` and `esjson-capi` on crates.io.
 
-[Unreleased]: https://github.com/eseifert/esjson/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/eseifert/esjson/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/eseifert/esjson/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/eseifert/esjson/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/eseifert/esjson/releases/tag/v0.1.0
