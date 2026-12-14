@@ -180,6 +180,17 @@ impl ValueCache {
             // SAFETY: as above.
             return Ok(unsafe { PyRef::borrowed(a, obj) });
         }
+        self.insert(a, s, i, hash, obj)
+    }
+
+    /// A miss: creates the `str` and puts it into slot `i`, which holds
+    /// `obj` (or NULL). Kept out of [`Self::get_or_create`], which is inlined
+    /// into the parser's main loop: there, the extra code pushed more of the
+    /// loop's hot code out of the CPU's micro-op cache (Zen 2, `canada.json`:
+    /// 25% more micro-ops from the decoder, 4% more cycles; see
+    /// docs/benchmarks.md).
+    #[inline(never)]
+    fn insert(&mut self, a: &Api, s: &[u8], i: usize, hash: u64, obj: Obj) -> PyResult<PyRef> {
         let k = str_from(a, s, false)?;
         if obj.is_null() {
             self.used.push(i as u16);
