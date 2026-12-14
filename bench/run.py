@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
 """Reproducible throughput and memory benchmark for Python JSON libraries.
 
-Every (library, operation, dataset) case runs in a fresh interpreter so that
-measurements cannot influence each other. For each case the worker
+Every (library, operation, dataset) case runs in ``--processes`` fresh
+interpreters (default 3) so that measurements cannot influence each other and
+effects of one process' memory layout (address randomization, heap state)
+average out. The libraries take turns: per dataset and operation, each round
+starts one process per library, in an order that rotates from round to round,
+so slow drift (temperature, background load) spreads over all of them. Each
+worker process
 
 1. measures **peak memory** before anything else touches the library: the
    increase of the process' peak RSS (VmHWM, reset through
@@ -10,8 +15,9 @@ measurements cannot influence each other. For each case the worker
    afterwards (the result);
 2. checks the result for equivalence with the standard library;
 3. measures **throughput**: calibrates the loop count to >= ``--min-time``
-   seconds per sample, then takes ``--samples`` samples; reports the median
-   (and min/stdev) time per call and MB/s of JSON text processed. By default
+   seconds per sample, then takes ``--samples`` samples (default 5) and
+   reports their median time per call. A case's result is the median of its
+   processes' medians (min and spread are kept), and MB/s of JSON text. By default
    every timed call gets fresh input objects (``dumps``: newly built objects;
    ``loads(str)``: new str objects), so caches that libraries keep inside the
    caller's objects cannot flatter repeated calls; ``--warm`` reuses one input.
@@ -289,7 +295,7 @@ def worker(lib: str, op: str, dataset: str, samples: int, min_time: float, fresh
     else:
         def make_inputs():
             return [arg] * loops
-    times = []
+    times: list[float] = []
     for _ in range(samples):
         inputs = make_inputs()
         gc.collect()
@@ -305,6 +311,7 @@ def worker(lib: str, op: str, dataset: str, samples: int, min_time: float, fresh
         "median_s": med,
         "min_s": min(times),
         "stdev_s": statistics.stdev(times) if len(times) > 1 else 0.0,
+        "samples_s": times,
         "mb_s": len(raw) / med / 1e6,
         "note": note,
         "fresh": fresh and op != "loads_bytes",
@@ -377,6 +384,37 @@ def run_case(lib, op, ds, args) -> dict:
     return json.loads(r.stdout)
 
 
+def combine(runs: list[dict]) -> dict:
+    """One case's result from its worker processes: the median of their
+    medians (robust against one unlucky process), the smallest sample, the
+    spread of all samples, and the median memory figures. The per-process
+    medians stay in the result."""
+    for r in runs:
+        if "error" in r or r.get("skipped"):
+            return r
+    meds = [r["median_s"] for r in runs]
+    samples = [t for r in runs for t in r.get("samples_s", [r["median_s"]])]
+    med = statistics.median(meds)
+    out = {
+        "bytes": runs[0]["bytes"],
+        "loops": runs[0]["loops"],
+        "processes": len(runs),
+        "median_s": med,
+        "min_s": min(r["min_s"] for r in runs),
+        "stdev_s": statistics.stdev(samples) if len(samples) > 1 else 0.0,
+        "process_medians_s": meds,
+        "mb_s": runs[0]["bytes"] / med / 1e6,
+        "note": next((r["note"] for r in runs if r.get("note")), ""),
+        "fresh": runs[0]["fresh"],
+        "governor": ",".join(sorted({r.get("governor", "?") for r in runs})),
+    }
+    for field in ("peak_kb", "retained_kb"):
+        values = [r[field] for r in runs if field in r]
+        if values:
+            out[field] = statistics.median(values)
+    return out
+
+
 def markdown(results: list[dict], env: dict, versions: dict) -> str:
     lines = ["# Benchmark results", "", "## Environment", ""]
     for k, v in env.items():
@@ -441,7 +479,8 @@ def main() -> int:
     ap.add_argument("--libs", default=",".join(LIBS))
     ap.add_argument("--ops", default=",".join(OPS))
     ap.add_argument("--datasets", default=",".join(datasets.ALL))
-    ap.add_argument("--samples", type=int, default=15)
+    ap.add_argument("--samples", type=int, default=5, help="samples per worker process")
+    ap.add_argument("--processes", type=int, default=3, help="worker processes per case")
     ap.add_argument("--min-time", type=float, default=0.1, help="seconds per sample")
     ap.add_argument("--cpu", type=int, default=None, help="pin workers to this CPU (taskset)")
     ap.add_argument("--warm", action="store_true",
@@ -461,11 +500,20 @@ def main() -> int:
     env = environment()
     env["inputs"] = "warm (repeated calls on the same objects)" if args.warm else "fresh (every call on new objects)"
     versions = {lib: lib_version(lib) for lib in libs}
+    env["processes"] = args.processes
+    env["samples_per_process"] = args.samples
     results = []
     for ds in dsets:
         for op in ops:
+            # Rounds of one process per library, in a rotating order.
+            runs: dict[str, list[dict]] = {lib: [] for lib in libs}
+            for rnd in range(max(1, args.processes)):
+                for lib in libs[rnd % len(libs):] + libs[:rnd % len(libs)]:
+                    if runs[lib] and ("error" in runs[lib][0] or runs[lib][0].get("skipped")):
+                        continue
+                    runs[lib].append(run_case(lib, op, ds, args))
             for lib in libs:
-                r = run_case(lib, op, ds, args)
+                r = combine(runs[lib])
                 if r.get("skipped"):
                     continue
                 r.update({"lib": lib, "op": op, "dataset": ds})

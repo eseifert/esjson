@@ -13,13 +13,13 @@ All numbers in this repository come from [`bench/run.py`](../bench/run.py) and c
 
 Encoding is measured for two esjson variants, which appear as two rows in the tables: **esjson** with the stdlib's defaults (`ensure_ascii=True`, output identical to `json.dumps`), and **esjson (`ensure_ascii=False`)**, the same library called with `ensure_ascii=False`. That is the output convention of orjson, msgspec and others (non-ASCII text is written as UTF-8, not as `\uXXXX` escapes) and therefore the fairer comparison for them. It is not a separate package; on `bench/run.py`'s command line the variant is called `esjson-utf8` (`--libs esjson,esjson-utf8`).
 
-For every case the worker process:
+Every (library, operation, dataset) case runs in several **fresh interpreters** (`--processes`, default 3), each of which:
 
 1. **checks correctness**: the result must be equivalent to the stdlib's (`loads`: equal objects; `dumps`: output parses back to the same objects; esjson's `dumps` must even be byte-identical). Libraries that differ are flagged with ⚠ in the report;
 2. **measures memory**: the increase of the process' peak resident set size (`VmHWM`, reset through `/proc/self/clear_refs`) during one call — this includes the result objects and all temporary buffers;
-3. **measures throughput**: calibrates the number of calls per sample to at least `--min-time` seconds (default 0.1 s), takes `--samples` samples (default 15) with a `gc.collect()` before each, and reports the median time per call (plus min/stdev in the JSON) and MB/s of JSON text. Every timed call gets **fresh inputs** (see below).
+3. **measures throughput**: calibrates the number of calls per sample to at least `--min-time` seconds (default 0.1 s), takes `--samples` samples (default 5) with a `gc.collect()` before each, and reports their median time per call. Every timed call gets **fresh inputs** (see below).
 
-Each (library, operation, dataset) runs in a **fresh interpreter** so that caches, allocator state and memory measurements are independent.
+Separate processes keep caches, allocator state and memory measurements independent, and several of them average out what depends on one process' memory layout (address randomization, heap state); like pyperf's worker processes, address and hash randomization stay enabled. A case's result is the median of its processes' medians, with MB/s of JSON text; the JSON keeps each process' median, all samples' minimum and spread, and the median of the memory figures. The libraries take turns: per dataset and operation, each round starts one process per library, in an order that rotates from round to round, so slow drift (temperature, background load) affects all of them alike. Earlier runs (up to those for `be32fc2` and `c264172`) used one process with 15 samples per case.
 
 ### Fresh inputs
 
@@ -49,7 +49,7 @@ uv pip install -p .venv-bench --require-hashes -r bench/requirements.txt
 .venv-bench/bin/python bench/compat_matrix.py          # drop-in compatibility table
 ```
 
-Useful options: `--libs esjson,orjson`, `--ops loads_str,dumps_str`, `--datasets canada.json`, `--samples 31 --min-time 0.5` for more precision.
+Useful options: `--libs esjson,orjson`, `--ops loads_str,dumps_str`, `--datasets canada.json`, `--processes 5 --samples 9 --min-time 0.5` for more precision.
 
 For stable numbers: use a quiet machine on AC power, set the CPU frequency governor to `performance` (see below), pin the workers to one core with `--cpu`, and compare runs made on the same machine only. Competitor versions are pinned with hashes in [`bench/requirements.txt`](../bench/requirements.txt) (regenerate with `uv pip compile bench/requirements.in --generate-hashes`).
 
