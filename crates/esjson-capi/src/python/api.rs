@@ -35,6 +35,9 @@ pub const FLAG_EMPTY_DICT_SHORTCUT: u32 = 4;
 /// Flag: the stdlib iterates exact dicts through a `dict.items()` snapshot
 /// (CPython < 3.12) instead of `PyDict_Next`.
 pub const FLAG_DICT_ITEMS_SNAPSHOT: u32 = 8;
+/// Flag: the stdlib's `loads` has the `array_hook` parameter (CPython >=
+/// 3.15), so the builtin `loads` shows it in its signature too.
+pub const FLAG_ARRAY_HOOK: u32 = 16;
 
 macro_rules! api_table {
     ($( $field:ident : fn($($arg:ty),*) $(-> $ret:ty)? ),* $(,)?) => {

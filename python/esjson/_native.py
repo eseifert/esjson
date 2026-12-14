@@ -26,6 +26,7 @@ FLAG_FREE_THREADED = 1
 FLAG_ADD_NOTES = 2
 FLAG_EMPTY_DICT_SHORTCUT = 4
 FLAG_DICT_ITEMS_SNAPSHOT = 8
+FLAG_ARRAY_HOOK = 16
 
 
 class Signal(Exception):
@@ -183,6 +184,8 @@ def _probe_stdlib():
 
     if '"c"' not in _json.dumps(probe, default=grow):
         flags |= FLAG_DICT_ITEMS_SNAPSHOT
+    if "array_hook" in (_json.loads.__kwdefaults__ or {}):
+        flags |= FLAG_ARRAY_HOOK
     return flags
 
 

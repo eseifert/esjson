@@ -11,6 +11,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- `inspect.signature` of `loads` and `load` (and the type stubs) show `array_hook` only where the stdlib has it (CPython 3.15+).
+- `dumpb` has the same signature with and without the native backend (no return annotation).
 - `loads` with a custom decoder class reports a BOM and wrong input types like `json.loads` (it said "Expecting value").
 
 ### Changed

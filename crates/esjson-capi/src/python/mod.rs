@@ -294,8 +294,10 @@ pub unsafe extern "C" fn esjson_py_entry_points(module: Obj) -> Obj {
         if module.is_null() || module == a.none {
             return Err(raise(a, RaiseCode::BadCall, None));
         }
+        let loads_doc =
+            if a.flags & api::FLAG_ARRAY_HOOK != 0 { entry::LOADS_DOC_ARRAY_HOOK } else { entry::LOADS_DOC };
         let defs: [(&'static core::ffi::CStr, MethFastKw, &'static [u8]); 3] = [
-            (c"loads", entry::loads_entry, entry::LOADS_DOC),
+            (c"loads", entry::loads_entry, loads_doc),
             (c"dumps", entry::dumps_entry, entry::DUMPS_DOC),
             (c"dumpb", entry::dumpb_entry, entry::DUMPB_DOC),
         ];

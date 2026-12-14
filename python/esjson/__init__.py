@@ -21,6 +21,11 @@ that cannot be loaded, or ``ESJSON_DISABLE_NATIVE=1``) every function is the
 standard library's; :data:`NATIVE` and :data:`NATIVE_ERROR` tell which mode
 is in use and why (docs/compatibility.md).
 
+Extensions (not part of the :mod:`json` API, so not in ``__all__``):
+:func:`dumpb` (``dumps`` as UTF-8 ``bytes``), :func:`get_max_depth` /
+:func:`set_max_depth`, :func:`get_key_cache` / :func:`set_key_cache`,
+:func:`patch_stdlib`, :data:`NATIVE` and :data:`NATIVE_ERROR`.
+
 Differences from :mod:`json` in native mode (both deliberate, for safety):
 
 * Nesting deeper than :func:`get_max_depth` (default 1024) raises
@@ -232,16 +237,10 @@ def _fast_decoder_class(cls):
     )
 
 
-def loads(s, *, cls=None, object_hook=None, parse_float=None, parse_int=None,
-          parse_constant=None, object_pairs_hook=None, array_hook=None, **kw):
-    """Deserialize ``s`` (a ``str``, ``bytes`` or ``bytearray`` instance
-    containing a JSON document) to a Python object. See :func:`json.loads`.
-
-    ``array_hook`` is only accepted where the standard library accepts it
-    (CPython >= 3.15); elsewhere it raises the same ``TypeError``."""
-    if array_hook is not None and not _HAS_ARRAY_HOOK:
-        kw["array_hook"] = array_hook  # let the stdlib classes reject it
-        array_hook = None
+def _loads(s, cls, object_hook, parse_float, parse_int, parse_constant, object_pairs_hook, array_hook, kw):
+    """The implementation of :func:`loads` (and :func:`load`), whose public
+    signatures follow the running stdlib's (``array_hook`` from CPython 3.15
+    on; before, it stays in ``kw`` and the stdlib classes reject it)."""
     if (cls is None and object_hook is None and parse_float is None and parse_int is None
             and parse_constant is None and object_pairs_hook is None and array_hook is None and not kw):
         if NATIVE:
@@ -289,13 +288,38 @@ def loads(s, *, cls=None, object_hook=None, parse_float=None, parse_int=None,
     return cls(**kw).decode(s)
 
 
-def load(fp, *, cls=None, object_hook=None, parse_float=None, parse_int=None,
-         parse_constant=None, object_pairs_hook=None, array_hook=None, **kw):
-    """Deserialize ``fp`` (a ``.read()``-supporting file-like object) to a
+_LOADS_DOC = """Deserialize ``s`` (a ``str``, ``bytes`` or ``bytearray`` instance
+    containing a JSON document) to a Python object. See :func:`json.loads`."""
+_LOAD_DOC = """Deserialize ``fp`` (a ``.read()``-supporting file-like object) to a
     Python object. See :func:`json.load`."""
-    return loads(fp.read(), cls=cls, object_hook=object_hook, parse_float=parse_float,
-                 parse_int=parse_int, parse_constant=parse_constant,
-                 object_pairs_hook=object_pairs_hook, array_hook=array_hook, **kw)
+
+# Two definitions each, so that inspect.signature shows the stdlib's
+# parameters (without importing inspect, which would double the import time).
+if _HAS_ARRAY_HOOK:
+
+    def loads(s, *, cls=None, object_hook=None, parse_float=None, parse_int=None,
+              parse_constant=None, object_pairs_hook=None, array_hook=None, **kw):
+        return _loads(s, cls, object_hook, parse_float, parse_int, parse_constant, object_pairs_hook,
+                      array_hook, kw)
+
+    def load(fp, *, cls=None, object_hook=None, parse_float=None, parse_int=None,
+             parse_constant=None, object_pairs_hook=None, array_hook=None, **kw):
+        return _loads(fp.read(), cls, object_hook, parse_float, parse_int, parse_constant, object_pairs_hook,
+                      array_hook, kw)
+
+else:
+
+    def loads(s, *, cls=None, object_hook=None, parse_float=None, parse_int=None,
+              parse_constant=None, object_pairs_hook=None, **kw):
+        return _loads(s, cls, object_hook, parse_float, parse_int, parse_constant, object_pairs_hook, None, kw)
+
+    def load(fp, *, cls=None, object_hook=None, parse_float=None, parse_int=None,
+             parse_constant=None, object_pairs_hook=None, **kw):
+        return _loads(fp.read(), cls, object_hook, parse_float, parse_int, parse_constant, object_pairs_hook,
+                      None, kw)
+
+
+loads.__doc__, load.__doc__ = _LOADS_DOC, _LOAD_DOC
 
 
 class JSONDecoder(_StdDecoder):
@@ -429,7 +453,7 @@ def dump(obj, fp, *, skipkeys=False, ensure_ascii=True, check_circular=True,
 # --------------------------------------------------------------------------
 
 def dumpb(obj, *, skipkeys=False, ensure_ascii=True, check_circular=True,
-          allow_nan=True, indent=None, separators=None, default=None, sort_keys=False) -> bytes:
+          allow_nan=True, indent=None, separators=None, default=None, sort_keys=False):
     """Like :func:`dumps` but returns UTF-8 encoded ``bytes`` (saves the
     final ``str`` construction)."""
     if NATIVE:

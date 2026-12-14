@@ -283,8 +283,13 @@ pub(super) unsafe extern "C" fn dumpb_entry(slf: Obj, args: *const Obj, nargs: S
     dump_entry(slf, args, nargs, kwnames, super::dumps::D_BYTES)
 }
 
-/// Docstrings with `__text_signature__` (so `inspect.signature` works).
-pub(super) const LOADS_DOC: &[u8] = b"loads($module, s, *, cls=None, object_hook=None, parse_float=None, parse_int=None, parse_constant=None, object_pairs_hook=None, array_hook=None, **kw)\n--\n\nDeserialize ``s`` (a ``str``, ``bytes`` or ``bytearray`` instance containing a JSON document) to a Python object. See :func:`json.loads`.\0";
+/// Docstrings with `__text_signature__` (so `inspect.signature` works); the
+/// signatures are those of the running stdlib's functions (tested).
+pub(super) const LOADS_DOC: &[u8] = b"loads($module, s, *, cls=None, object_hook=None, parse_float=None, parse_int=None, parse_constant=None, object_pairs_hook=None, **kw)\n--\n\nDeserialize ``s`` (a ``str``, ``bytes`` or ``bytearray`` instance containing a JSON document) to a Python object. See :func:`json.loads`.\0";
+/// [`LOADS_DOC`] where the stdlib has `array_hook` ([`FLAG_ARRAY_HOOK`]).
+///
+/// [`FLAG_ARRAY_HOOK`]: super::api::FLAG_ARRAY_HOOK
+pub(super) const LOADS_DOC_ARRAY_HOOK: &[u8] = b"loads($module, s, *, cls=None, object_hook=None, parse_float=None, parse_int=None, parse_constant=None, object_pairs_hook=None, array_hook=None, **kw)\n--\n\nDeserialize ``s`` (a ``str``, ``bytes`` or ``bytearray`` instance containing a JSON document) to a Python object. See :func:`json.loads`.\0";
 pub(super) const DUMPS_DOC: &[u8] = b"dumps($module, obj, *, skipkeys=False, ensure_ascii=True, check_circular=True, allow_nan=True, cls=None, indent=None, separators=None, default=None, sort_keys=False, **kw)\n--\n\nSerialize ``obj`` to a JSON formatted ``str``. See :func:`json.dumps`.\0";
 pub(super) const DUMPB_DOC: &[u8] = b"dumpb($module, obj, *, skipkeys=False, ensure_ascii=True, check_circular=True, allow_nan=True, indent=None, separators=None, default=None, sort_keys=False)\n--\n\nLike :func:`dumps` but returns UTF-8 encoded ``bytes``.\0";
 
