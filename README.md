@@ -1,23 +1,49 @@
-# esjson — fast, memory-safe JSON for Python
+# esjson
 
 [![CI](https://github.com/eseifert/esjson/actions/workflows/ci.yml/badge.svg)](https://github.com/eseifert/esjson/actions/workflows/ci.yml) [![PyPI](https://img.shields.io/pypi/v/esjson)](https://pypi.org/project/esjson/) [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license) ![Python 3.10–3.15](https://img.shields.io/badge/python-3.10%E2%80%933.15%20%7C%20free--threaded-blue) ![Rust core](https://img.shields.io/badge/core-Rust%2C%20no%20unsafe-orange)
 
-**esjson is a fast, memory-safe drop-in replacement for Python's standard `json` module**: the same `loads`, `dumps`, `load` and `dump` API with byte-identical output and the same exceptions, powered by a Rust JSON parser and serializer. It is 1.6–9× faster than `json`, runs on CPython 3.10–3.15 including free-threaded builds, and is built for untrusted input — an alternative to orjson, ujson or simplejson when you need full `json` compatibility.
+**Make Python's JSON faster with a one-line import change.**
 
-```python
-import esjson as json          # that's it
+esjson is a fast, Rust-powered replacement for Python's standard `json` module. It preserves JSON output, formatting options, custom encoders, decoding hooks, and exception handling.
 
-json.loads('{"a": [1, 2.5, null]}')
-json.dumps(data, indent=2, sort_keys=True, default=str)
+```sh
+pip install esjson
 ```
 
-* **Drop-in**: same functions, keyword arguments, output and exceptions as the standard library — including `cls=`, every hook, `indent`, `separators`, `ensure_ascii`, `NaN` handling, big integers and error positions. Verified by differential tests against the stdlib of every supported CPython version and by CPython's own `test_json` suite, which passes on 3.10–3.15 ([results](docs/compatibility.md#cpython-test_json-results)).
-* **Fast**: 1.6–9× faster than `json` on typical documents, with identical results (details and the one exception below).
-* **Safe**: the parser/serializer core is Rust with `#![forbid(unsafe_code)]`; hostile nesting, huge numbers and adversarial keys are bounded; fuzzed and sanitizer-tested.
-* **One wheel for every Python**: the Rust library is loaded through ctypes and never links libpython, so one binary per platform serves CPython 3.10–3.15, including free-threaded (`3.14t`, `3.15t`) builds.
-* **Also a C library**: `libesjson` with a small, defensive C API.
+```python
+import esjson as json
+```
 
-> Status: **alpha** (0.2.0). The API is the stdlib's and will not change; internals and the C API may.
+* Up to 4.1× faster decoding and 12.2× faster string encoding in [published benchmarks](#performance).
+* Passes all 21 published [standard-library compatibility checks](#compatibility).
+* Tested against CPython's own JSON test suite ([results](docs/compatibility.md#cpython-test_json-results)).
+* Incremental file serialization: `dump()` writes 64 KiB pieces as it encodes.
+* Memory-safe Rust core (`#![forbid(unsafe_code)]`).
+* One native wheel per supported platform, for CPython 3.10–3.15 including free-threaded builds.
+* Automatic standard-library fallback (other interpreters, subinterpreters, a missing library).
+
+See the [compatibility documentation](docs/compatibility.md#deliberate-differences) for deliberate implementation differences.
+
+> Status: **alpha** (0.3.0). The API is the stdlib's and will not change; internals and the C API may.
+
+## Performance
+
+esjson's speed-up over `json` with the standard library's default options, lowest to highest across the six benchmark documents (`twitter`, `citm_catalog`, `canada`, `records`, `unicode`, `small`), on two machines with fixed clocks; [details below](#benchmarks-in-detail).
+
+| operation | Ryzen 7 4800H | Xeon E5-2640 v4 |
+|---|---:|---:|
+| `loads(str)` | 1.7–4.1× | 1.8–3.8× |
+| `loads(bytes)` | 1.4–4.1× | 1.3–3.9× |
+| `dumps()` → `str` | 2.3–12.2× | 2.3–10.7× |
+| `dumpb()` → `bytes` | 2.5–12.8× | 2.5–11.3× |
+
+## Compatibility
+
+Each library is called through the standard library's API and passes a check only if it produces exactly what `json` produces; [all 21 checks below](#compatibility-in-detail).
+
+| | json 3.14 | esjson 0.3.0 | simplejson 4.3.0 | fastsimdjson 2.2.0 | pysimdjson 8.0.0 | rapidjson 1.26 | ujson 6.1.0 | pyrjson 0.4.0 | orjson 3.13.0 | yjson 0.3.3 | ssrjson 0.0.27 | yyjson 4.0.6 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| stdlib checks passed | 21/21 | **21/21** | 17/21 | 17/21 | 13/21 | 7/21 | 6/21 | 6/21 | 4/21 | 4/21 | 3/21 | 1/21 |
 
 ## Installation
 
@@ -39,9 +65,9 @@ esjson.patch_stdlib()         # json.loads/load/dumps/dump now use esjson
 
 Extras that are not part of the `json` API: `esjson.dumpb()` (returns UTF-8 `bytes`), `esjson.set_max_depth()` / `get_max_depth()`, `esjson.set_key_cache()` / `get_key_cache()` and `esjson.NATIVE` / `esjson.NATIVE_ERROR` (whether the native backend is in use, and why not; on other interpreters, or if the library cannot be loaded, esjson behaves exactly like `json`: see [docs/compatibility.md](docs/compatibility.md#native-backend-and-fallback)). The deliberate differences from the stdlib — a configurable nesting limit (default 1024), `dump()` writing in pieces of 64 KiB instead of token by token, and `loads` sharing one object between equal short string values of a document — are listed in [docs/compatibility.md](docs/compatibility.md).
 
-## Performance
+## Benchmarks in detail
 
-esjson's speed-up over the standard library and its rank among the 8–13 benchmarked tools (bold: among the three fastest), measured with [`bench/run.py`](bench/run.py) on two machines with fixed clocks: an AMD Ryzen 7 4800H (Zen 2, laptop, 2.9 GHz) and an Intel Xeon E5-2640 v4 (Broadwell, server, 2.4 GHz), CPython 3.14, esjson at commit `d926805` (after 0.2.0), every call on fresh inputs. Throughput in MB/s and memory for every library, methodology and how to reproduce: [docs/benchmarks.md](docs/benchmarks.md#results).
+esjson's speed-up over the standard library and its rank among the 8–13 benchmarked tools (bold: among the three fastest), measured with [`bench/run.py`](bench/run.py) on two machines with fixed clocks: an AMD Ryzen 7 4800H (Zen 2, laptop, 2.9 GHz) and an Intel Xeon E5-2640 v4 (Broadwell, server, 2.4 GHz), CPython 3.14, esjson 0.3.0 (measured at `d926805`, whose code differs from the release only in a fix to `dump()`), every call on fresh inputs. Throughput in MB/s and memory for every library, methodology and how to reproduce: [docs/benchmarks.md](docs/benchmarks.md#results).
 
 | operation | machine | twitter | citm_catalog | canada | records | unicode | small |
 |---|---|---:|---:|---:|---:|---:|---:|
@@ -54,9 +80,9 @@ esjson's speed-up over the standard library and its rank among the 8–13 benchm
 | serialize → `bytes` (`ensure_ascii=False`) | Ryzen 7 4800H | 3.7× · 7/8 | 4.2× · 7/8 | 12.7× · 7/8 | 6.6× · 7/8 | **3.0× · 1/8** | 7.4× · 7/8 |
 | serialize → `bytes` (`ensure_ascii=False`) | Xeon E5-2640 v4 | 3.7× · 7/8 | 4.3× · 7/8 | 11.3× · 7/8 | 6.5× · 7/8 | **2.5× · 1/8** | 7.4× · 7/8 |
 
-orjson, msgspec and yjson only serialize to `bytes`, so they appear only in the last rows, and the [comparison below](#comparison-with-other-libraries) shows which libraries produce the same output as `json`. On both machines, esjson is 1.8–4.1× faster than `json` at decoding and 3.7–13× faster at encoding typical documents while producing identical results, and it is faster than `json` in every benchmark. Its `dumps()` is among the four fastest tools that produce a `str` in every benchmark; its `loads(str)` is the second fastest on `citm_catalog` and on mostly non-ASCII text, which it parses in the `str`'s own representation; and it is the fastest at serializing mostly non-ASCII text to `bytes`. The specialized libraries, none of which is a drop-in replacement, are still faster at decoding (up to 1.7× on large documents, 1.9× on small ones) and at encoding ASCII-heavy data (pyrjson up to 2.2× to `str`; 1.1–2.3× to `bytes`), which is where the [planned optimizations](docs/benchmarks.md#planned-optimizations) go.
+orjson, msgspec and yjson only serialize to `bytes`, so they appear only in the last rows, and the [compatibility table](#compatibility-in-detail) shows which libraries produce the same output as `json`. On both machines, esjson is 1.8–4.1× faster than `json` at decoding and 3.7–13× faster at encoding typical documents while producing identical results, and it is faster than `json` in every benchmark. Its `dumps()` is among the four fastest tools that produce a `str` in every benchmark; its `loads(str)` is the second fastest on `citm_catalog` and on mostly non-ASCII text, which it parses in the `str`'s own representation; and it is the fastest at serializing mostly non-ASCII text to `bytes`. The specialized libraries, none of which is a drop-in replacement, are still faster at decoding (up to 1.7× on large documents, 1.9× on small ones) and at encoding ASCII-heavy data (pyrjson up to 2.2× to `str`; 1.1–2.3× to `bytes`), which is where the [planned optimizations](docs/benchmarks.md#planned-optimizations) go.
 
-## Comparison with other libraries
+## Compatibility in detail
 
 Measured with [`bench/compat_matrix.py`](bench/compat_matrix.py): each library is called through the stdlib API and must produce exactly what `json` produces.
 
