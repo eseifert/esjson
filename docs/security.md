@@ -24,7 +24,7 @@ Goals, in order: no memory-safety violation; never accept or produce something t
 * Panics never cross the C boundary: every exported function that does real work runs under `catch_unwind` (a panic becomes `ESJSON_E_INTERNAL` / `SystemError`); for the trivial accessors, Rust guarantees that a panic reaching an `extern "C"` boundary aborts instead of unwinding (they only use non-panicking, checked lookups).
 * Release builds keep integer-overflow checks enabled (`overflow-checks = true`).
 * Inputs are only borrowed from immutable objects (`str`, `bytes`) kept alive by the caller; `bytearray` input is copied before parsing, so a hook cannot resize the buffer under the parser.
-* Free-threaded builds: lists are read with `PyList_GetItemRef`, dicts under `PyCriticalSection` — concurrent mutation cannot cause use-after-free (the 3.14 stdlib encoder itself takes no locks there).
+* Free-threaded builds: lists are read with `PyList_GetItemRef`, dicts under `PyCriticalSection` — concurrent mutation cannot cause use-after-free (the 3.14 stdlib encoder itself takes no locks there: on free-threaded CPython 3.14 it crashes when another thread changes the object being serialized, and so does esjson in fallback mode, which is the stdlib; 3.15 does not).
 
 ### Resource limits
 
@@ -40,7 +40,7 @@ Goals, in order: no memory-safety violation; never accept or produce something t
 
 The C API additionally offers `max_int_digits`, a duplicate-key check (`ESJSON_PARSE_REJECT_DUPLICATE_KEYS`) and rejects lone surrogates and NaN by default (strict RFC 8259); input larger than 2 GiB is rejected.
 
-Memory use is proportional to the input: building Python objects for a large valid document needs a multiple of its size (as with every JSON library). **Limit the input size in your application** (e.g. the HTTP body size).
+Memory use is proportional to the input: building Python objects for a large valid document needs a multiple of its size (as with every JSON library). **Limit the input size in your application** (e.g. the HTTP body size). `dumps` builds its whole output; `dump` keeps only about 64 KiB of it (plus the largest single value), handing the rest to `fp.write` as it goes.
 
 Running out of memory raises `MemoryError` (C API: `ESJSON_E_OUT_OF_MEMORY`) instead of aborting the process, which is Rust's default reaction to a failed allocation. Every buffer whose size depends on the input or output grows fallibly (`try_reserve`): the `dumps` output, the parser's scratch buffers and container stack, the `loads` value stack, the nodes and strings of a C API document, and the output of the C API's serializer and streaming writer. The writers make room before each write, using upper bounds of what the core writers append (unit tests check that the writers never grow a buffer reserved with these bounds); strings longer than 16 KiB are escaped piece by piece, so the room made never exceeds what is written by more than about 100 KB. A streaming-writer call that runs out of memory leaves the writer unchanged. Tests run `dumps` and `loads` under an address-space limit (`RLIMIT_AS`), and the C API under AddressSanitizer with allocations above 64 MiB failing. Only allocations of small fixed size (for example a writer or document handle) still abort when the allocator fails.
 

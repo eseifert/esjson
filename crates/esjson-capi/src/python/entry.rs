@@ -269,6 +269,7 @@ fn dump_entry(slf: Obj, args: *const Obj, nargs: Ssize, kwnames: Obj, base_flags
                 d.item_sep.get(),
                 d.key_sep.get(),
                 d.default,
+                core::ptr::null_mut(),
             ),
             None => forward(a, slf, fallback, &call),
         }

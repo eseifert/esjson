@@ -12,6 +12,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- `dump()` raises `json.dump`'s messages and notes, which differ from `json.dumps`' for non-finite floats (3.10, 3.11), key types and notes (3.14+).
 - `dumpb(obj, cls=None)` raises `TypeError` with the native backend too: `dumpb` has no `cls` parameter.
 - `inspect.signature` of `loads` and `load` (and the type stubs) show `array_hook` only where the stdlib has it (CPython 3.15+).
 - `dumpb` has the same signature with and without the native backend (no return annotation).
@@ -19,6 +20,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
+- `dump()` writes pieces of at least 64 KiB as it encodes (memory: ~64 KiB instead of the document) instead of one `write` at the end.
 - Without the native backend, `dump()` writes chunk by chunk like `json.dump`, and `get_max_depth()` returns the configured limit (not enforced).
 - `loads` of `bytes` is up to 33% faster on non-ASCII text: UTF-8 is checked while strings are created instead of in a separate pass.
 - `loads` shares one `str` between equal short ASCII values of documents from 4 KiB (records: 13% less memory, 5% faster); equal values may now be one object.

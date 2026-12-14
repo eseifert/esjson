@@ -30,8 +30,9 @@ Differences from :mod:`json` in native mode (both deliberate, for safety):
 
 * Nesting deeper than :func:`get_max_depth` (default 1024) raises
   :class:`RecursionError` instead of depending on the C stack.
-* :func:`dump` writes the document with a single ``fp.write`` call (or none
-  at all if encoding fails) instead of many small chunks.
+* :func:`dump` writes pieces of at least 64 KiB (each ending after a complete
+  value) instead of one per token; together they are :func:`json.dump`'s
+  text, and after an error a prefix of it has been written.
 """
 
 from __future__ import annotations
@@ -351,10 +352,12 @@ class JSONDecoder(_StdDecoder):
 # --------------------------------------------------------------------------
 
 def _encode(obj, skipkeys, ensure_ascii, check_circular, allow_nan, indent,
-            item_separator, key_separator, default, sort_keys, as_bytes=False):
+            item_separator, key_separator, default, sort_keys, as_bytes=False, fp=None):
     """Native encoding with explicit encoder settings, or None when a
     setting has a type the native code does not take (the caller then uses
-    the stdlib, which raises the appropriate error or handles it)."""
+    the stdlib, which raises the appropriate error or handles it). With
+    ``fp``, the document is written to ``fp.write`` in pieces of at least
+    64 KiB and the result is True."""
     if indent is not None and not isinstance(indent, str):
         if not isinstance(indent, int):
             return None
@@ -369,12 +372,12 @@ def _encode(obj, skipkeys, ensure_ascii, check_circular, allow_nan, indent,
         | (_D_CHECK_CIRCULAR if check_circular else 0)
         | (_D_BYTES if as_bytes else 0)
     )
-    return _c_dumps(obj, (flags, indent, item_separator, key_separator, default))
+    return _c_dumps(obj, (flags, indent, item_separator, key_separator, default, fp))
 
 
-def _encode_with(enc, obj, as_bytes=False):
+def _encode_with(enc, obj, as_bytes=False, fp=None):
     return _encode(obj, enc.skipkeys, enc.ensure_ascii, enc.check_circular, enc.allow_nan, enc.indent,
-                   enc.item_separator, enc.key_separator, enc.default, enc.sort_keys, as_bytes)
+                   enc.item_separator, enc.key_separator, enc.default, enc.sort_keys, as_bytes, fp)
 
 
 def _fast_encoder_class(cls):
@@ -431,20 +434,34 @@ def dump(obj, fp, *, skipkeys=False, ensure_ascii=True, check_circular=True,
          allow_nan=True, cls=None, indent=None, separators=None,
          default=None, sort_keys=False, **kw):
     """Serialize ``obj`` as a JSON formatted stream to ``fp`` (a
-    ``.write()``-supporting file-like object). See :func:`json.dump`."""
-    if NATIVE and (cls is None or _fast_encoder_class(cls)):
-        fp.write(dumps(obj, skipkeys=skipkeys, ensure_ascii=ensure_ascii, check_circular=check_circular,
-                       allow_nan=allow_nan, cls=cls, indent=indent, separators=separators,
-                       default=default, sort_keys=sort_keys, **kw))
+    ``.write()``-supporting file-like object). See :func:`json.dump`.
+
+    The text goes to ``fp.write`` in pieces of at least 64 KiB (the last one
+    may be smaller), each ending after a complete value; together they are
+    exactly what :func:`json.dump` writes. If encoding fails, the pieces
+    written so far are a prefix of what :func:`json.dump` would have
+    written (docs/compatibility.md)."""
+    if cls is None:
+        if NATIVE and not kw:
+            if separators is not None:
+                item_separator, key_separator = separators
+            elif indent is not None:
+                item_separator, key_separator = ",", ": "
+            else:
+                item_separator, key_separator = ", ", ": "
+            if _encode(obj, skipkeys, ensure_ascii, check_circular, allow_nan, indent, item_separator,
+                       key_separator, default, sort_keys, fp=fp) is not None:
+                return
+        cls = JSONEncoder
+    enc = cls(skipkeys=skipkeys, ensure_ascii=ensure_ascii, check_circular=check_circular,
+              allow_nan=allow_nan, indent=indent, separators=separators, default=default,
+              sort_keys=sort_keys, **kw)
+    if NATIVE and _fast_encoder_class(cls) and _encode_with(enc, obj, fp=fp) is not None:
         return
     # Like json.dump: chunk by chunk from iterencode (without the native
-    # backend, or for encoder classes that need the reference implementation).
-    if cls is None:
-        cls = JSONEncoder
-    iterable = cls(skipkeys=skipkeys, ensure_ascii=ensure_ascii, check_circular=check_circular,
-                   allow_nan=allow_nan, indent=indent, separators=separators, default=default,
-                   sort_keys=sort_keys, **kw).iterencode(obj)
-    for chunk in iterable:
+    # backend, for options the native code does not take, or for encoder
+    # classes that need the reference implementation).
+    for chunk in enc.iterencode(obj):
         fp.write(chunk)
 
 

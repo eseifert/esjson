@@ -174,6 +174,12 @@ pub enum RaiseCode {
     Panic = 6,
     /// TypeError: a private entry point was called with bad arguments
     BadCall = 7,
+    /// [`RaiseCode::NonFinite`] in `dump()`, whose stdlib counterpart (the
+    /// pure-Python encoder) words it differently before CPython 3.12
+    NonFiniteDump = 8,
+    /// [`RaiseCode::BadKey`] in `dump()` (json.dump's encoder names the type
+    /// by `__name__`, not fully qualified)
+    BadKeyDump = 9,
 }
 
 /// Raises `MemoryError` (without allocating, unlike [`raise`]) and returns

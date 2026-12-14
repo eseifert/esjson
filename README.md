@@ -37,7 +37,7 @@ import esjson
 esjson.patch_stdlib()         # json.loads/load/dumps/dump now use esjson
 ```
 
-Extras that are not part of the `json` API: `esjson.dumpb()` (returns UTF-8 `bytes`), `esjson.set_max_depth()` / `get_max_depth()`, `esjson.set_key_cache()` / `get_key_cache()` and `esjson.NATIVE` / `esjson.NATIVE_ERROR` (whether the native backend is in use, and why not; on other interpreters, or if the library cannot be loaded, esjson behaves exactly like `json`: see [docs/compatibility.md](docs/compatibility.md#native-backend-and-fallback)). The deliberate differences from the stdlib — a configurable nesting limit (default 1024), `dump()` writing the document in one call, and `loads` sharing one object between equal short string values of a document — are listed in [docs/compatibility.md](docs/compatibility.md).
+Extras that are not part of the `json` API: `esjson.dumpb()` (returns UTF-8 `bytes`), `esjson.set_max_depth()` / `get_max_depth()`, `esjson.set_key_cache()` / `get_key_cache()` and `esjson.NATIVE` / `esjson.NATIVE_ERROR` (whether the native backend is in use, and why not; on other interpreters, or if the library cannot be loaded, esjson behaves exactly like `json`: see [docs/compatibility.md](docs/compatibility.md#native-backend-and-fallback)). The deliberate differences from the stdlib — a configurable nesting limit (default 1024), `dump()` writing in pieces of 64 KiB instead of token by token, and `loads` sharing one object between equal short string values of a document — are listed in [docs/compatibility.md](docs/compatibility.md).
 
 ## Performance
 

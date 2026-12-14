@@ -8,6 +8,7 @@ import sysconfig
 import threading
 
 import esjson
+import pytest
 
 FREE_THREADED = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
 N_THREADS = 8
@@ -45,6 +46,10 @@ def test_parallel_loads_and_dumps():
     run_threads(work)
 
 
+@pytest.mark.skipif(
+    not esjson.NATIVE and bool(sysconfig.get_config_var("Py_GIL_DISABLED")) and sys.version_info < (3, 15),
+    reason="fallback mode is the stdlib, whose json encoder crashes here on free-threaded CPython 3.14",
+)
 def test_concurrent_mutation_does_not_crash():
     shared_list = list(range(1000))
     shared_dict = {str(i): i for i in range(1000)}

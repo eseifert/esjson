@@ -65,6 +65,10 @@ const _: () = assert!(2 + escape::MAX_SHORT_KEY_LEN + 2 + number::MAX_NUMBER_LEN
 /// Largest output buffer kept around between calls.
 const KEEP_BUFFER: usize = 1 << 20;
 
+/// `dump()` hands the output to `fp.write` in pieces of at least this many
+/// bytes (the last one may be smaller), each ending after a complete value.
+const CHUNK: usize = 64 * 1024;
+
 thread_local! {
     static BUFFER: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
@@ -100,6 +104,11 @@ struct Encoder<'a> {
     depth: usize,
     /// Indentation level: number of open containers.
     level: usize,
+    /// The file of `dump()` (its `write` method is looked up for every
+    /// piece, like `json.dump` does), or NULL for `dumps()`/`dumpb()`.
+    fp: Obj,
+    /// `fp.write` failed: its exception passes through without notes.
+    write_failed: bool,
 }
 
 /// The room function for the core's `try_` string writers: makes room for
@@ -267,7 +276,7 @@ impl<'a> Encoder<'a> {
             return Err(PyErrSet);
         }
         if !v.is_finite() && !self.flag(D_ALLOW_NAN) {
-            return Err(raise(a, RaiseCode::NonFinite, Some(o)));
+            return Err(raise(a, self.non_finite(), Some(o)));
         }
         self.room(number::MAX_NUMBER_LEN)?;
         number::write_f64_repr(&mut self.out, v);
@@ -387,6 +396,41 @@ impl<'a> Encoder<'a> {
         }
     }
 
+    /// The error code for a non-finite float with `allow_nan=False`: `dump()`
+    /// reproduces `json.dump`'s message, `dumps()` that of `json.dumps`.
+    fn non_finite(&self) -> RaiseCode {
+        if self.fp.is_null() { RaiseCode::NonFinite } else { RaiseCode::NonFiniteDump }
+    }
+
+    /// For `dump()`: writes the output so far to `fp` once there is at least
+    /// [`CHUNK`]. Called between the items of containers, where no borrowed
+    /// reference is held and the caller re-reads sizes afterwards: `write` is
+    /// Python code and may change any object (as `default` may).
+    #[inline(always)]
+    fn maybe_flush(&mut self) -> PyResult<()> {
+        if !self.fp.is_null() && self.out.len() >= CHUNK { self.write_out() } else { Ok(()) }
+    }
+
+    /// `fp.write(<the output so far as str>)`, then empties the buffer.
+    #[cold]
+    #[inline(never)]
+    fn write_out(&mut self) -> PyResult<()> {
+        let a = self.a;
+        let r = (|| {
+            let chunk = super::str_from(a, &self.out, self.surrogates)?;
+            // SAFETY: live object (the caller's argument); NUL-terminated name.
+            let write = PyRef::owned(unsafe { (a.object_get_attr_string)(self.fp, c"write".as_ptr()) })?;
+            call(a, write.as_ptr(), vec![chunk])
+        })();
+        if r.is_err() {
+            self.write_failed = true;
+            return Err(PyErrSet);
+        }
+        self.out.clear();
+        self.surrogates = false;
+        Ok(())
+    }
+
     /// Enters one recursion level (esjson's limit + CPython's C stack guard).
     /// The first `SHALLOW_DEPTH` levels use at most a few KiB of stack, so
     /// CPython's check is only consulted beyond them.
@@ -417,7 +461,8 @@ impl<'a> Encoder<'a> {
     #[cold]
     fn note(&self, container: Obj, what: Note<'_>) {
         let a = self.a;
-        if a.flags & FLAG_ADD_NOTES == 0 {
+        // json.dump's own write calls are outside the encoder: no notes.
+        if a.flags & FLAG_ADD_NOTES == 0 || self.write_failed {
             return;
         }
         let (Some(get), Some(set)) = (a.err_get_raised, a.err_set_raised) else {
@@ -432,6 +477,8 @@ impl<'a> Encoder<'a> {
             })
         })();
         let Ok((kind, key)) = args else { return };
+        // dump(): the wording of json.dump's encoder (see `_note`).
+        let kind = if self.fp.is_null() { kind } else { kind + 3 };
         // SAFETY: GIL held; an exception is set.
         let exc = unsafe { get() };
         if exc.is_null() {
@@ -626,6 +673,11 @@ impl<'a> Encoder<'a> {
                     break;
                 }
                 i += 1;
+                // dump(): before the size is read again (write may shrink the list).
+                if let Err(e) = self.maybe_flush() {
+                    result = Err(e);
+                    break;
+                }
                 continue;
             }
             // SAFETY: index in range (size re-read above); borrowed item.
@@ -665,6 +717,11 @@ impl<'a> Encoder<'a> {
                 break;
             }
             i += 1;
+            // dump(): before the size is read again (write may shrink the list).
+            if let Err(e) = self.maybe_flush() {
+                result = Err(e);
+                break;
+            }
         }
         self.level -= 1;
         self.leave();
@@ -733,6 +790,11 @@ impl<'a> Encoder<'a> {
                 break;
             }
             i += 1;
+            // dump(): before the size is read again (write may shrink the list).
+            if let Err(e) = self.maybe_flush() {
+                result = Err(e);
+                break;
+            }
         }
         self.level -= 1;
         self.leave();
@@ -804,7 +866,7 @@ impl<'a> Encoder<'a> {
                 return Err(PyErrSet);
             }
             if !v.is_finite() && !self.flag(D_ALLOW_NAN) {
-                return Err(raise(a, RaiseCode::NonFinite, Some(k)));
+                return Err(raise(a, self.non_finite(), Some(k)));
             }
             number::write_f64_repr(&mut text, v);
         } else if k == a.true_ {
@@ -821,7 +883,7 @@ impl<'a> Encoder<'a> {
         } else if self.flag(D_SKIPKEYS) {
             return Ok(false);
         } else {
-            return Err(raise(a, RaiseCode::BadKey, Some(k)));
+            return Err(raise(a, if self.fp.is_null() { RaiseCode::BadKey } else { RaiseCode::BadKeyDump }, Some(k)));
         }
         if !first {
             self.separator()?;
@@ -899,6 +961,10 @@ impl<'a> Encoder<'a> {
             let ip = items.as_ptr();
             let mut i = 0;
             let result = loop {
+                // dump(): between members, before the next one is read.
+                if let Err(e) = self.maybe_flush() {
+                    break Err(e);
+                }
                 if let Err(e) = self.room(ITEM_ROOM) {
                     break Err(e);
                 }
@@ -950,6 +1016,10 @@ impl<'a> Encoder<'a> {
             // deadlock). Other threads cannot mutate the dict meanwhile.
             let _cs = CriticalSection::enter(a, d);
             let result = loop {
+                // dump(): between members, before the next one is read.
+                if let Err(e) = self.maybe_flush() {
+                    break Err(e);
+                }
                 if let Err(e) = self.room(ITEM_ROOM) {
                     break Err(e);
                 }
@@ -1023,6 +1093,10 @@ impl PyRef {
     }
 }
 
+/// Encodes `obj`: returns the `str` (or `bytes` with `D_BYTES`), or, with a
+/// file `fp` (not NULL), writes it to `fp.write` in pieces of at least
+/// [`CHUNK`] bytes (the last one may be smaller) and returns `True`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn dumps_impl<'a>(
     a: &'a Api,
     obj: Obj,
@@ -1031,6 +1105,7 @@ pub(super) fn dumps_impl<'a>(
     item_sep: &'a [u8],
     key_sep: &'a [u8],
     default: Obj,
+    fp: Obj,
 ) -> PyResult<PyRef> {
     let default = if default.is_null() || default == a.none { a.default_fn } else { default };
     let out = BUFFER.with(|b| b.take());
@@ -1050,6 +1125,8 @@ pub(super) fn dumps_impl<'a>(
         max_depth: MAX_DEPTH.load(Ordering::Relaxed),
         depth: 0,
         level: 0,
+        fp,
+        write_failed: false,
     };
     enc.out.clear();
     // Start at a power of two: the writers reserve fixed-size windows (up to
@@ -1063,6 +1140,11 @@ pub(super) fn dumps_impl<'a>(
         return Err(no_memory(a));
     }
     let result = match enc.value(obj) {
+        Ok(()) if !fp.is_null() => match enc.write_out() {
+            // SAFETY: True is a valid object.
+            Ok(()) => Ok(unsafe { PyRef::borrowed(a, a.true_) }),
+            Err(e) => Err(e),
+        },
         Ok(()) => {
             let o = &enc.out;
             // SAFETY: pointer/len of a live Vec; GIL held.
@@ -1088,13 +1170,15 @@ pub(super) fn dumps_impl<'a>(
 pub(super) unsafe extern "C" fn dumps_default(_slf: Obj, obj: Obj) -> Obj {
     guard(|a| {
         let flags = D_ASCII | D_ALLOW_NAN | D_CHECK_CIRCULAR;
-        dumps_impl(a, obj, flags, None, b", ", b": ", core::ptr::null_mut())
+        dumps_impl(a, obj, flags, None, b", ", b": ", core::ptr::null_mut(), core::ptr::null_mut())
     })
 }
 
 /// `dumps(obj, config)` (METH_FASTCALL) where `config` is the tuple
-/// `(flags, indent, item_separator, key_separator, default)`: `indent` is
-/// None or a str, the separators are str, `default` is None or a callable.
+/// `(flags, indent, item_separator, key_separator, default, fp)`: `indent`
+/// is None or a str, the separators are str, `default` is None or a
+/// callable, and `fp` is None or, for `dump()`, the file to write to (then
+/// the result is True; `D_BYTES` must not be set).
 pub(super) unsafe extern "C" fn dumps(_slf: Obj, args: *const Obj, nargs: Ssize) -> Obj {
     guard(|a| {
         // SAFETY: vectorcall arguments.
@@ -1103,14 +1187,18 @@ pub(super) unsafe extern "C" fn dumps(_slf: Obj, args: *const Obj, nargs: Ssize)
         };
         // SAFETY: live object; exact tuple checked before item access. The
         // tuple (owned by the caller for the whole call) keeps its items alive.
-        let items: [Obj; 5] = unsafe {
-            if type_of(a, cfg) != a.tuple_type || (a.tuple_size)(cfg) != 5 {
+        let items: [Obj; 6] = unsafe {
+            if type_of(a, cfg) != a.tuple_type || (a.tuple_size)(cfg) != 6 {
                 return Err(raise(a, RaiseCode::BadCall, None));
             }
             core::array::from_fn(|i| (a.tuple_get_item)(cfg, i as Ssize))
         };
-        let [flags, indent, item_sep, key_sep, default] = items;
+        let [flags, indent, item_sep, key_sep, default, fp] = items;
         let flags = arg_i64(a, flags)? as u32;
+        let fp = if fp == a.none { core::ptr::null_mut() } else { fp };
+        if !fp.is_null() && flags & D_BYTES != 0 {
+            return Err(raise(a, RaiseCode::BadCall, None));
+        }
         let is_str = |o: Obj| {
             // SAFETY: live object.
             let t = unsafe { type_of(a, o) };
@@ -1125,6 +1213,6 @@ pub(super) unsafe extern "C" fn dumps(_slf: Obj, args: *const Obj, nargs: Ssize)
             let ind = if indent == a.none { None } else { Some(str_data(a, indent)?) };
             (ind, str_data(a, item_sep)?, str_data(a, key_sep)?)
         };
-        dumps_impl(a, obj, flags, ind.as_ref().map(|d| d.bytes()), isep.bytes(), ksep.bytes(), default)
+        dumps_impl(a, obj, flags, ind.as_ref().map(|d| d.bytes()), isep.bytes(), ksep.bytes(), default, fp)
     })
 }

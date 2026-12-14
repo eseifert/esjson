@@ -21,7 +21,7 @@ from ctypes import c_int, c_size_t, c_ssize_t, c_uint32, c_void_p, py_object
 
 __all__ = ["available", "load_error", "Signal"]
 
-ABI_VERSION = 9
+ABI_VERSION = 10
 FLAG_FREE_THREADED = 1
 FLAG_ADD_NOTES = 2
 FLAG_EMPTY_DICT_SHORTCUT = 4
@@ -41,6 +41,11 @@ class Signal(Exception):
 # Helpers called from native code
 # --------------------------------------------------------------------------
 
+class _NullWriter:
+    def write(self, s):
+        pass
+
+
 def _raise(code, obj):
     """Raise the exact stdlib exception for an encoder error ``code``."""
     if code == 1:  # bad key type: let the stdlib format its exact message
@@ -55,6 +60,12 @@ def _raise(code, obj):
         raise ValueError("items must return 2-tuples")
     if code == 5:
         raise RecursionError("maximum recursion depth exceeded while encoding a JSON object")
+    if code == 9:  # bad key in dump(): json.dump's encoder names the type differently
+        _json.dump({obj: None}, _NullWriter())
+        raise TypeError(f"keys must be str, int, float, bool or None, not {type(obj).__name__}")
+    if code == 8:  # the same in dump(): json.dump's encoder words it differently before 3.12
+        _json.dump(obj, _NullWriter(), allow_nan=False)
+        raise ValueError("Out of range float values are not JSON compliant: " + repr(obj))
     raise SystemError("esjson: internal error (please report this bug)")
 
 
@@ -66,9 +77,39 @@ def _type_name(tp):
     return name
 
 
+def _dump_key(key):
+    """A dict key as json.dump's encoder (the pure-Python one) names it in
+    notes: converted to its JSON text first, unlike json.dumps' C encoder."""
+    if isinstance(key, str):
+        return key
+    if isinstance(key, float):
+        if key != key:
+            return "NaN"
+        if key in (float("inf"), float("-inf")):
+            return "Infinity" if key > 0 else "-Infinity"
+        return float.__repr__(key)
+    if key is True:
+        return "true"
+    if key is False:
+        return "false"
+    if key is None:
+        return "null"
+    if isinstance(key, int):
+        return int.__repr__(key)
+    return key
+
+
 def _note(exc, kind, container, key):
-    """Add a CPython 3.14 style note to ``exc``."""
-    name = _type_name(type(container))
+    """Add a CPython 3.14 style note to ``exc``: kinds 0-2 as json.dumps' C
+    encoder writes them, 3-5 as json.dump's pure-Python encoder does (the
+    type's ``__name__``, the key converted to a string)."""
+    if kind >= 3:
+        kind -= 3
+        name = type(container).__name__
+        if kind == 1:
+            key = _dump_key(key)
+    else:
+        name = _type_name(type(container))
     if kind == 0:
         exc.add_note(f"when serializing {name} item {key}")
     elif kind == 1:
