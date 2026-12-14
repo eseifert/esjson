@@ -24,6 +24,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- `dump()` writes `{}`/`[]` for empty dict and list subclasses like `json.dump`, whatever their `items()`/`__iter__` return.
 - `dump()` raises `json.dump`'s messages and notes, which differ from `json.dumps`' for non-finite floats (3.10, 3.11), key types and notes (3.14+).
 - `dumpb(obj, cls=None)` raises `TypeError` with the native backend too: `dumpb` has no `cls` parameter.
 - `inspect.signature` of `loads` and `load` (and the type stubs) show `array_hook` only where the stdlib has it (CPython 3.15+).

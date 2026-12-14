@@ -396,6 +396,17 @@ impl<'a> Encoder<'a> {
         }
     }
 
+    /// `not o` for a container subclass (may run Python code: `__bool__`,
+    /// `__len__`; the caller owns `o`).
+    fn is_empty(&self, o: Obj) -> PyResult<bool> {
+        // SAFETY: live object; GIL held.
+        match unsafe { (self.a.object_is_true)(o) } {
+            0 => Ok(true),
+            1 => Ok(false),
+            _ => Err(PyErrSet),
+        }
+    }
+
     /// The error code for a non-finite float with `allow_nan=False`: `dump()`
     /// reproduces `json.dump`'s message, `dumps()` that of `json.dumps`.
     fn non_finite(&self) -> RaiseCode {
@@ -590,6 +601,12 @@ impl<'a> Encoder<'a> {
         let l = &a.layout;
         if exact && is_list && l.has(LAYOUT_LIST) && a.flags & FLAG_FREE_THREADED == 0 {
             return self.list_fast(o);
+        }
+        // dump(): json.dump's encoder starts with `if not lst`, before it
+        // iterates (an empty subclass is `[]`, whatever its __iter__ yields).
+        if !exact && !self.fp.is_null() && self.is_empty(o)? {
+            self.out.extend_from_slice(b"[]");
+            return Ok(());
         }
         // Subclasses are materialized through __iter__ (like PySequence_Fast);
         // exact lists/tuples are read in place: the caller keeps `o` alive.
@@ -929,8 +946,15 @@ impl<'a> Encoder<'a> {
 
     fn dict(&mut self, o: Obj, exact: bool) -> PyResult<()> {
         let a = self.a;
-        // SAFETY: dict instance; GIL held.
-        if (exact || a.flags & FLAG_EMPTY_DICT_SHORTCUT != 0) && unsafe { (a.dict_size)(o) } == 0 {
+        let empty = if !self.fp.is_null() && !exact {
+            // dump(): json.dump's encoder starts with `if not dct`, which
+            // is false for an empty subclass whatever its items() returns.
+            self.is_empty(o)?
+        } else {
+            // SAFETY: dict instance; GIL held.
+            (exact || a.flags & FLAG_EMPTY_DICT_SHORTCUT != 0) && unsafe { (a.dict_size)(o) } == 0
+        };
+        if empty {
             self.out.extend_from_slice(b"{}");
             return Ok(());
         }

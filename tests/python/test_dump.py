@@ -191,3 +191,38 @@ def test_property(v, opts):
     (ours, w), (theirs, ref) = run_both(v, **opts)
     assert ours == theirs  # also the notes
     assert w.text == ref.text if ours[0] == "ok" else ref.text.startswith(w.text)
+
+
+class ItemsDict(dict):
+    def items(self):
+        return [("x", 1)]
+
+
+class IterList(list):
+    def __iter__(self):
+        return iter(["overridden"])
+
+
+class LenDict(dict):
+    def __len__(self):
+        return 0
+
+
+class FalseList(list):
+    def __bool__(self):
+        return False
+
+
+def test_empty_containers_like_json_dump():
+    # json.dump's encoder asks `if not obj` before it iterates (an empty
+    # subclass is {} or [] whatever items()/__iter__ return); json.dumps'
+    # C encoder may not (it changed in 3.14.11), so compare with json.dump.
+    docs = [
+        ItemsDict(), IterList(), ItemsDict(a=1), IterList([1]), LenDict(a=1), FalseList([1, 2]),
+        [ItemsDict(), IterList(), {"k": LenDict(b=2)}], {"d": FalseList([3])},
+    ]
+    for doc in docs:
+        for opts in ({}, {"indent": 2}, {"sort_keys": True}):
+            (ours, w), (theirs, ref) = run_both(doc, **opts)
+            assert ours == theirs, doc
+            assert w.text == ref.text, (doc, opts, w.text, ref.text)
