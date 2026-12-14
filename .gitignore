@@ -20,6 +20,7 @@ __pycache__/
 
 # Benchmarks / caches
 /bench/data/
+/bench/layouts/
 /bench/results/*.json
 /.cache/
 perf.data*

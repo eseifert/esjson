@@ -103,6 +103,18 @@ On Zen 2, such swings are usually the micro-op cache: hot code that does not fit
 PYTHON=.venv-bench/bin/python bench/perf_stat.sh esjson dumps_str citm_catalog.json
 ```
 
+### Comparing two versions over several layouts
+
+A change that promises less than about 5%, or that touches the hottest code (number and string parsing, the encoder's loops over items), is judged over several code layouts per version and on both benchmark machines (Zen 2 and Intel), not on one build each. [`bench/layouts.py`](../bench/layouts.py) builds each version several times with a random function order (lld's `--shuffle-sections`) and measures cycles and instructions per call for representative cases, the versions taking turns:
+
+```sh
+.venv-bench/bin/python bench/layouts.py build                     # HEAD and the working tree, 5 layouts each (needs ld.lld)
+.venv-bench/bin/python bench/layouts.py build --revs v0.2.0,HEAD  # or any two commits
+.venv-bench/bin/python bench/layouts.py measure bench/layouts --cpu 5
+```
+
+The libraries can be measured on another machine of the same platform (copy the directory, run `measure` from a checkout there). The rule: a change is kept if its instruction count does not grow (or the growth is justified, e.g. by fewer branch mispredictions) and its median cycles over the layouts get no worse than the spread between layouts on both machines. Example: the wrapping digit arithmetic (`06e17b1`) and recycling the value cache separately (`be32fc2`) together, against `1ef07c4`, two layouts each on Zen 2: decoding `canada` 2.9% fewer instructions, cycles +0.4% with a spread of 5.5–6.5% between layouts (no change in time); a small document 1.0% fewer instructions and 5.8% fewer cycles, the layouts' ranges not overlapping (a real gain).
+
 To profile esjson itself, build with line tables and without stripping:
 
 ```sh

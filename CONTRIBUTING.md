@@ -36,7 +36,7 @@ Run the Python tests on several interpreters when you touch behaviour that diffe
 
 * **Compatibility first.** Any behaviour visible from Python must match the stdlib of the running interpreter. Add a differential test (`check_loads`/`check_dumps` fixtures) for every case you touch.
 * **No `unsafe` in `esjson-core`.** In `esjson-capi`, every `unsafe` block needs a `// SAFETY:` comment explaining why it is sound.
-* **Performance claims need numbers**: run `bench/run.py` (or `bench/perf_stat.sh` for instruction counts) before and after, and quote them in the pull request.
+* **Performance claims need numbers**: run `bench/run.py` (or `bench/perf_stat.sh` for instruction counts) before and after, and quote them in the pull request. Changes that promise less than about 5%, or that touch the hottest code (number and string parsing, the encoder's item loops), are compared over several code layouts with `bench/layouts.py`, on an AMD and an Intel machine: instructions must not grow without a reason, and cycles must not get worse beyond the spread between layouts ([docs/benchmarks.md](docs/benchmarks.md#comparing-two-versions-over-several-layouts)).
 * **Docs travel with code**: update `README.md`, `docs/` and `CHANGELOG.md` in the same commit as the change they describe.
 * **One line per paragraph**: in Markdown files and commit message bodies, write every paragraph and list item as a single line (no hard wrapping); `scripts/check_prose.py --fix` reformats files and CI checks them.
 * **Hardened workflows**: changes to `.github/` must pass zizmor without findings; pin actions to commit SHAs with a matching version comment and grant jobs only the permissions they need.
