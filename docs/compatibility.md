@@ -28,7 +28,7 @@ In addition, CPython's own `test_json` suite passes with esjson in place of the 
 
 ### CPython `test_json` results
 
-The suite of the matching CPython release, with its `CTest` classes bound to esjson (the `PyTest` classes keep testing the stdlib's pure-Python implementation), run on 2026-12-13 at commit `f2940d4` on Linux x86-64:
+The suite of the matching CPython release, with its `CTest` classes bound to esjson (the `PyTest` classes keep testing the stdlib's pure-Python implementation), run on 2026-12-14 at commit `7bfd5ba` on Linux x86-64:
 
 | CPython | tests | result | skipped |
 |---|---:|---|---|
