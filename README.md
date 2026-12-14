@@ -41,29 +41,20 @@ Extras that are not part of the `json` API: `esjson.dumpb()` (returns UTF-8 `byt
 
 ## Performance
 
-Throughput (MB/s of JSON text; `small`: time per call) and speed-up over the standard library, measured with [`bench/run.py`](bench/run.py) on an AMD Ryzen 7 4800H (fixed 2.9 GHz) with CPython 3.14 and esjson at commit `be32fc2` (after 0.2.0), every call on fresh inputs. Methodology, memory measurements, all libraries, esjson's rank in every case and how to reproduce: [docs/benchmarks.md](docs/benchmarks.md). Bold: esjson and the fastest of the libraries shown in each column.
+esjson's speed-up over the standard library and its rank among the 6–11 benchmarked tools (bold: among the three fastest), measured with [`bench/run.py`](bench/run.py) on two machines with fixed clocks: an AMD Ryzen 7 4800H (Zen 2, laptop, 2.9 GHz) and an Intel Xeon E5-2640 v4 (Broadwell, server, 2.4 GHz), CPython 3.14, esjson at commit `bfa7993` (after 0.2.0), every call on fresh inputs. Throughput in MB/s and memory for every library, methodology and how to reproduce: [docs/benchmarks.md](docs/benchmarks.md#results).
 
-**`loads(str)`** — MB/s of JSON text (small.json: time per call), speed-up vs `json`
+| operation | machine | twitter | citm_catalog | canada | records | unicode | small |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `loads(str)` | Ryzen 7 4800H | 1.9× · 4/11 | **2.0× · 3/11** | 3.7× · 4/11 | 2.0× · 4/11 | **1.7× · 2/11** | 2.5× · 5/11 |
+| `loads(str)` | Xeon E5-2640 v4 | 1.9× · 4/11 | **2.2× · 2/11** | 3.9× · 5/11 | 2.0× · 4/11 | **1.7× · 2/11** | 2.4× · 5/11 |
+| `loads(bytes)` | Ryzen 7 4800H | 3.0× · 5/11 | 2.8× · 4/11 | 3.8× · 5/11 | 2.1× · 4/11 | 1.4× · 6/11 | 3.0× · 5/11 |
+| `loads(bytes)` | Xeon E5-2640 v4 | 2.2× · 4/11 | **2.9× · 3/11** | 3.9× · 5/11 | 2.1× · 4/11 | 1.3× · 6/11 | 3.0× · 5/11 |
+| `dumps()` → `str` | Ryzen 7 4800H | **3.8× · 2/8** | **4.6× · 2/8** | **12.2× · 3/8** | **5.9× · 3/8** | **2.4× · 3/8** | **7.9× · 2/8** |
+| `dumps()` → `str` | Xeon E5-2640 v4 | **3.7× · 1/8** | **4.2× · 2/8** | **10.8× · 3/8** | **5.9× · 3/8** | **2.3× · 3/8** | **7.8× · 2/8** |
+| serialize → `bytes` (`ensure_ascii=False`) | Ryzen 7 4800H | 3.8× · 5/6 | 4.7× · 5/6 | 13.0× · 5/6 | 6.6× · 5/6 | **3.3× · 1/6** | 7.3× · 5/6 |
+| serialize → `bytes` (`ensure_ascii=False`) | Xeon E5-2640 v4 | 3.6× · 5/6 | 4.4× · 5/6 | 11.3× · 5/6 | 6.3× · 5/6 | **2.5× · 1/6** | 7.4× · 5/6 |
 
-| library | twitter | citm_catalog | canada | records | unicode | small |
-|---|---:|---:|---:|---:|---:|---:|
-| **esjson** | 220 (1.9×) | 259 (2.0×) | 145 (3.8×) | 114 (2.1×) | 444 (1.7×) | 1,737 ns (2.5×) |
-| fastsimdjson | 274 (2.3×) | 258 (2.0×) | **192 (5.1×)** | **182 (3.4×)** | 146 (0.6×) | 1,021 ns (4.3×) |
-| json | 119 (1.0×) | 130 (1.0×) | 38 (1.0×) | 54 (1.0×) | 255 (1.0×) | 4,406 ns (1.0×) |
-| msgspec | 200 (1.7×) | 186 (1.4×) | 134 (3.5×) | 120 (2.2×) | 106 (0.4×) | 1,162 ns (3.8×) |
-| orjson | 245 (2.1×) | 232 (1.8×) | 161 (4.2×) | 107 (2.0×) | 93 (0.4×) | 1,192 ns (3.7×) |
-| ssrjson | **289 (2.4×)** | **304 (2.3×)** | 152 (4.0×) | 124 (2.3×) | **667 (2.6×)** | **914 ns (4.8×)** |
-
-**`dumps()` → `str`** — MB/s of JSON text (small.json: time per call), speed-up vs `json`
-
-| library | twitter | citm_catalog | canada | records | unicode | small |
-|---|---:|---:|---:|---:|---:|---:|
-| **esjson** | 758 (3.8×) | 1,055 (4.7×) | 299 (12.4×) | 332 (5.8×) | 291 (2.4×) | 719 ns (8.0×) |
-| fastsimdjson | **785 (3.9×)** | 890 (4.0×) | 360 (15.0×) | 354 (6.1×) | 304 (2.5×) | 784 ns (7.3×) |
-| json | 202 (1.0×) | 224 (1.0×) | 24 (1.0×) | 58 (1.0×) | 121 (1.0×) | 5,758 ns (1.0×) |
-| ssrjson | 478 (2.4×) | **1,784 (7.9×)** | **467 (19.4×)** | **465 (8.1×)** | **648 (5.4×)** | **470 ns (12.2×)** |
-
-orjson and msgspec only serialize to `bytes`; the `bytes` comparison is in [docs/benchmarks.md](docs/benchmarks.md#results), and the [comparison below](#comparison-with-other-libraries) shows which libraries produce the same output as `json`. esjson is 1.9–3.8× faster than `json` at decoding and 3.8–13× faster at encoding typical documents while producing identical results, and it is faster than `json` in every benchmark. Its `dumps()` is among the three fastest tools that produce a `str` in every benchmark (second on `twitter`, `citm_catalog` and small documents); its `loads(str)` is the second fastest on `citm_catalog` and on mostly non-ASCII text, which it parses in the `str`'s own representation; and it is the fastest at serializing mostly non-ASCII text to `bytes`. The specialized libraries are still faster at decoding (up to 1.7× on large documents, 2.0× on small ones) and at encoding ASCII-heavy data to `bytes` (1.1–1.9×), which is where the [planned optimizations](docs/benchmarks.md#planned-optimizations) go.
+orjson and msgspec only serialize to `bytes`, so they appear only in the last rows, and the [comparison below](#comparison-with-other-libraries) shows which libraries produce the same output as `json`. On both machines, esjson is 1.9–3.9× faster than `json` at decoding and 3.7–13× faster at encoding typical documents while producing identical results, and it is faster than `json` in every benchmark. Its `dumps()` is among the three fastest tools that produce a `str` in every benchmark (the fastest on `twitter` on the Xeon); its `loads(str)` is the second fastest on mostly non-ASCII text, which it parses in the `str`'s own representation; and it is the fastest at serializing mostly non-ASCII text to `bytes`. The specialized libraries are still faster at decoding (up to 1.8× on large documents, 2.0× on small ones) and at encoding ASCII-heavy data to `bytes` (1.1–1.9×), which is where the [planned optimizations](docs/benchmarks.md#planned-optimizations) go.
 
 ## Comparison with other libraries
 
