@@ -45,12 +45,16 @@ struct KeyCache {
 }
 
 /// Buffers of a finished call, recycled by the next one on this thread:
-/// the caches (cleared: they hold no references) and the array values.
-type Spare = (KeyCache, ValueCache, Vec<PyRef>);
+/// the key cache (cleared: it holds no references) and the array values.
+type Spare = (KeyCache, Vec<PyRef>);
 
 thread_local! {
     /// Buffers recycled between calls (allocation only; no objects).
     static SPARE: core::cell::Cell<Option<Spare>> =
+        const { core::cell::Cell::new(None) };
+    /// The value cache's table, recycled separately: only documents that use
+    /// the cache touch it, so small ones pay nothing for it.
+    static SPARE_STRINGS: core::cell::Cell<Option<ValueCache>> =
         const { core::cell::Cell::new(None) };
 }
 
@@ -427,9 +431,8 @@ struct PySink<'a> {
     a: &'a Api,
     hooks: Hooks,
     keys: KeyCache,
-    /// Short ASCII string values, used if `cache_values`.
-    strings: ValueCache,
-    cache_values: bool,
+    /// Short ASCII string values, if the document uses the value cache.
+    strings: Option<ValueCache>,
     global_keys: Option<std::sync::MutexGuard<'static, GlobalKeys>>,
     cbuf: Vec<u8>,
     /// Values of the arrays under construction (owned references).
@@ -439,14 +442,13 @@ struct PySink<'a> {
 impl Drop for PySink<'_> {
     fn drop(&mut self) {
         self.keys.clear(self.a);
-        self.strings.clear(self.a);
+        if let Some(mut strings) = self.strings.take() {
+            strings.clear(self.a);
+            SPARE_STRINGS.with(|c| c.set(Some(strings)));
+        }
         self.values.clear();
         if self.keys.arena.capacity() <= 1 << 20 && self.values.capacity() <= 1 << 20 {
-            let spare = (
-                core::mem::take(&mut self.keys),
-                core::mem::take(&mut self.strings),
-                core::mem::take(&mut self.values),
-            );
+            let spare = (core::mem::take(&mut self.keys), core::mem::take(&mut self.values));
             SPARE.with(|c| c.set(Some(spare)));
         }
     }
@@ -454,8 +456,8 @@ impl Drop for PySink<'_> {
 
 impl<'a> PySink<'a> {
     fn new(a: &'a Api, hooks: Hooks) -> Self {
-        let (keys, strings, values) = SPARE.with(|c| c.take()).unwrap_or_default();
-        PySink { a, hooks, keys, strings, cache_values: false, global_keys: None, cbuf: Vec::new(), values }
+        let (keys, values) = SPARE.with(|c| c.take()).unwrap_or_default();
+        PySink { a, hooks, keys, strings: None, global_keys: None, cbuf: Vec::new(), values }
     }
 }
 
@@ -508,9 +510,10 @@ impl PySink<'_> {
     #[inline(always)]
     fn string_utf8(&mut self, s: &[u8], wtf8: bool) -> PyResult<PyRef> {
         // Strings of one character are CPython's cached singletons anyway.
-        if self.cache_values && !wtf8 && (2..=VALUE_CACHE_MAX_LEN).contains(&s.len()) && esjson_core::scan::is_ascii(s)
-        {
-            return self.strings.get_or_create(self.a, s);
+        if let Some(c) = self.strings.as_mut() {
+            if !wtf8 && (2..=VALUE_CACHE_MAX_LEN).contains(&s.len()) && esjson_core::scan::is_ascii(s) {
+                return c.get_or_create(self.a, s);
+            }
         }
         str_from(self.a, s, wtf8)
     }
@@ -882,8 +885,9 @@ fn parse_input(a: &Api, input: &Input<'_>, flags: u32, hooks: Hooks) -> Result<P
     // Short string values are shared within larger documents with UTF-8
     // input; tiny documents rarely repeat a value and only pay for the
     // lookups, and code-unit input would first have to be converted.
-    sink.cache_values =
-        len >= VALUE_CACHE_MIN_INPUT && a.layout.has(super::fast::LAYOUT_STR) && matches!(input, Input::Utf8 { .. });
+    if len >= VALUE_CACHE_MIN_INPUT && a.layout.has(super::fast::LAYOUT_STR) && matches!(input, Input::Utf8 { .. }) {
+        sink.strings = Some(SPARE_STRINGS.with(|c| c.take()).unwrap_or_default());
+    }
     // The same condition makes the process-wide key cache safe to use (see
     // `GlobalKeys`).
     // Large documents repeat their keys anyway (the per-call cache catches
