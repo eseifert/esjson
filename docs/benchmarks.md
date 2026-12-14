@@ -384,7 +384,7 @@ Peak memory agrees with the laptop's within 0.3 MB for esjson and 0.7 MB for eve
 | `dumps()` → `str` | citm_catalog | +0.7% | -0.7% | 9% | -0.2% | -0.5% | 2% |
 | `dumps()` → `str` | small | -3.0% | -2.9% | 7% | -5.5% | -2.7% | 3% |
 
-Faster on both machines: decoding `canada` (3–4%) and `twitter` (5–7%) and encoding `canada` (3–5%, with 2% more instructions but fewer mispredicted branches) and small documents (3–6%); decoding `unicode` from `bytes` takes a third less time (full runs). Slower: decoding small documents, 1–3% more cycles and 1.3–1.5% more instructions (the per-call cost of the value cache and of the digit steps). The other changes are smaller than the spread between layouts. Decoding `records` needs 13% less peak memory (17.9 instead of 20.6 MB). Single builds can show something else: the release build measured in the full runs decodes `canada` 3–10% slower than 0.2.0's on the laptop, a placement effect of that build (see [Hardware counters and profiles](#hardware-counters-and-profiles-perf)).
+Faster on both machines: decoding `canada` (3–4%) and `twitter` (5–7%) and encoding `canada` (3–5%, with 2% more instructions but fewer mispredicted branches) and small documents (3–6%); decoding `unicode` from `bytes` takes a third less time (full runs). Slower: decoding small documents, 1–3% more cycles and 1.3–1.5% more instructions (the per-call cost of the value cache and of the digit steps). The other changes are smaller than the spread between layouts. Decoding `records` needs 13% less peak memory (17.9 instead of 20.6 MB).
 
 ### Planned optimizations
 

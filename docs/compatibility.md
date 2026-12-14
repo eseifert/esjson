@@ -58,7 +58,7 @@ You can check the matrix against other libraries yourself with `python bench/com
 
 Not part of the `json` API, available as `esjson.<name>`:
 
-* `dumpb(obj, **options) -> bytes` — `dumps` as UTF-8 `bytes`, without building the `str` first ([specification](#dumpb)).
+* `dumpb(obj, **options) -> bytes` — `dumps` as UTF-8 `bytes`, without building the `str` first. ASCII with the default `ensure_ascii=True`; with `ensure_ascii=False`, a lone surrogate is written as its three-byte `surrogatepass` sequence, not valid UTF-8 but read back by `json.loads` ([specification](#dumpb)).
 * `get_max_depth()`, `set_max_depth(n)` — the nesting limit.
 * `get_key_cache()`, `set_key_cache(enabled)` — the process-wide cache of decoded object keys (see [security.md](security.md)).
 * `patch_stdlib()` — replace `json.loads/load/dumps/dump` process-wide, for libraries that `import json` themselves.

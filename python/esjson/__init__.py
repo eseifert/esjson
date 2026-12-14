@@ -22,7 +22,8 @@ standard library's; :data:`NATIVE` and :data:`NATIVE_ERROR` tell which mode
 is in use and why (docs/compatibility.md).
 
 Extensions (not part of the :mod:`json` API, so not in ``__all__``):
-:func:`dumpb` (``dumps`` as UTF-8 ``bytes``), :func:`get_max_depth` /
+:func:`dumpb` (``dumps`` as UTF-8 ``bytes``; lone surrogates, possible with
+``ensure_ascii=False``, as their ``surrogatepass`` bytes), :func:`get_max_depth` /
 :func:`set_max_depth`, :func:`get_key_cache` / :func:`set_key_cache`,
 :func:`patch_stdlib`, :data:`NATIVE` and :data:`NATIVE_ERROR`.
 
@@ -473,7 +474,10 @@ def dumpb(obj, *, skipkeys=False, ensure_ascii=True, check_circular=True,
           allow_nan=True, indent=None, separators=None, default=None, sort_keys=False):
     """Return ``dumps(obj, **options).encode("utf-8", "surrogatepass")``
     without building the ``str`` first: the options of :func:`dumps` without
-    ``cls``, the same exceptions (docs/compatibility.md#dumpb)."""
+    ``cls``, the same exceptions (docs/compatibility.md#dumpb). ASCII with
+    the default ``ensure_ascii=True``; with ``ensure_ascii=False``, a lone
+    surrogate becomes its three-byte sequence, which is not valid UTF-8 but
+    which :func:`json.loads` reads back."""
     if NATIVE:
         if separators is not None:
             item_separator, key_separator = separators
