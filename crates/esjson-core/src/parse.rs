@@ -405,16 +405,30 @@ fn digit_run(b: &[u8], i: usize) -> Option<(u64, usize)> {
 /// the low byte).
 #[inline(always)]
 fn digits_value(v: u64) -> u64 {
-    let mut v = v - 0x3030_3030_3030_3030;
-    v = v * 10 + (v >> 8);
-    v = ((v & 0x0000_00FF_0000_00FF).wrapping_mul(100 + (1_000_000 << 32))
-        + ((v >> 16) & 0x0000_00FF_0000_00FF).wrapping_mul(1 + (10_000 << 32)))
+    // Wrapping operations, as in fast_float: the products below wrap by
+    // design, and the others cannot overflow for digits (every lane is 0 to
+    // 9 after the subtraction, so `v * 10` stays below 2^63). Overflow-
+    // checked arithmetic (on in release builds) would add a branch to each
+    // step of the hottest code of number parsing.
+    let mut v = v.wrapping_sub(0x3030_3030_3030_3030);
+    v = v.wrapping_mul(10).wrapping_add(v >> 8);
+    v = ((v & 0x0000_00FF_0000_00FF).wrapping_mul(100 + (1_000_000 << 32)))
+        .wrapping_add(((v >> 16) & 0x0000_00FF_0000_00FF).wrapping_mul(1 + (10_000 << 32)))
         >> 32;
     v
 }
 
 /// `10^k` for `k <= 8`.
 const POW10_8: [u64; 9] = [1, 10, 100, 1_000, 10_000, 100_000, 1_000_000, 10_000_000, 100_000_000];
+
+/// `mant * 10^k + v` for `k` more digits `v` of a significand: the caller
+/// keeps the significand at 19 digits or fewer, so this is below
+/// `10^19 < 2^64` and cannot overflow (no overflow check needed).
+#[inline(always)]
+fn append_digits(mant: u64, k: usize, v: u64) -> u64 {
+    debug_assert!(mant.checked_mul(POW10_8[k]).and_then(|m| m.checked_add(v)).is_some());
+    mant.wrapping_mul(POW10_8[k]).wrapping_add(v)
+}
 
 #[inline(always)]
 fn hex4<U: Unit>(b: &[U]) -> Option<u32> {
@@ -633,7 +647,7 @@ impl<'a, U: Unit, const UTF8: bool> Parser<'a, U, UTF8> {
                     if sig as usize + k > 19 {
                         break;
                     }
-                    mant = mant * POW10_8[k] + v;
+                    mant = append_digits(mant, k, v);
                     sig += k as u32;
                     i += k;
                     if k < 8 {
@@ -666,7 +680,7 @@ impl<'a, U: Unit, const UTF8: bool> Parser<'a, U, UTF8> {
                 if sig as usize + k > 19 {
                     break;
                 }
-                mant = mant * POW10_8[k] + v;
+                mant = append_digits(mant, k, v);
                 sig += k as u32;
                 exp10 -= k as i64;
                 i += k;
