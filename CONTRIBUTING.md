@@ -28,6 +28,7 @@ uvx zizmor --persona=pedantic .github/      # GitHub Actions security (set GH_TO
 python -m pytest                            # differential tests vs. the stdlib
 python tests/cpython/run_test_json.py       # CPython's own test_json suite against esjson
 (cd fuzz && cargo +nightly fuzz run parse -- -max_total_time=60)
+python bench/instructions.py BASE.so HEAD.so  # pull requests: instructions per call vs. the base (Cachegrind, fails above +2%)
 ```
 
 Run the Python tests on several interpreters when you touch behaviour that differs between CPython versions (`uv python install 3.10 ... 3.15 3.14t`).

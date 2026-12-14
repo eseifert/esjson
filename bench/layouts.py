@@ -115,11 +115,13 @@ def build(args) -> int:
     return 0
 
 
-def loop(lib: str, op: str, dataset: str, n: int) -> None:
+def loop(lib: str, op: str, dataset: str, n: int, python_dir: str = "") -> None:
     """The measured process: n calls on the same input (layout effects are
     compared, so caches inside the inputs do not matter here)."""
     os.environ["ESJSON_LIBRARY"] = lib
-    sys.path.insert(0, os.path.join(ROOT, "python"))
+    # The esjson package that goes with the library (the library checks the
+    # package's ABI version).
+    sys.path.insert(0, python_dir or os.path.join(ROOT, "python"))
     import esjson
 
     if not esjson.NATIVE:
@@ -230,12 +232,13 @@ def main() -> int:
     lp.add_argument("op")
     lp.add_argument("dataset")
     lp.add_argument("n", type=int)
+    lp.add_argument("--python-dir", default="", help="esjson package matching the library (default: this checkout's)")
     args = ap.parse_args()
     if args.cmd == "build":
         return build(args)
     if args.cmd == "measure":
         return measure(args)
-    loop(args.lib, args.op, args.dataset, args.n)
+    loop(args.lib, args.op, args.dataset, args.n, args.python_dir)
     return 0
 
 

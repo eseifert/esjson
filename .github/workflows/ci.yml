@@ -160,3 +160,40 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+
+  instructions:
+    # Exact instruction counts (Cachegrind) of the pull request against its
+    # base: shows added work despite noisy shared runners. Timing effects
+    # (caches, code layout) are measured on real hardware instead
+    # (bench/layouts.py, docs/benchmarks.md).
+    name: Instruction counts against the base (Cachegrind)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.14" }
+      - name: Rust stable
+        shell: bash
+        run: rustup toolchain install stable --profile minimal --no-self-update && rustup default stable
+      - name: Valgrind
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends valgrind
+      - name: Build the pull request and its base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          # Same flags for both builds; warnings are checked by rust-lint (a
+          # new compiler warning in the base must not fail this job).
+          RUSTFLAGS: ""
+        run: |
+          cargo build --release --locked -p esjson-capi
+          cp target/release/libesjson.so "$RUNNER_TEMP/head.so"
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
+          (cd "$RUNNER_TEMP/base" && cargo build --release --locked -p esjson-capi)
+          cp "$RUNNER_TEMP/base/target/release/libesjson.so" "$RUNNER_TEMP/base.so"
+      - name: Benchmark inputs (SHA-256 verified)
+        run: python bench/datasets.py
+      - name: Compare instructions per call (fails above +2%)
+        run: >-
+          python bench/instructions.py "$RUNNER_TEMP/base.so" "$RUNNER_TEMP/head.so"
+          --base-python "$RUNNER_TEMP/base/python" --threshold 2 --summary "$GITHUB_STEP_SUMMARY"

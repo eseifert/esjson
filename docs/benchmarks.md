@@ -115,6 +115,16 @@ A change that promises less than about 5%, or that touches the hottest code (num
 
 The libraries can be measured on another machine of the same platform (copy the directory, run `measure` from a checkout there). The rule: a change is kept if its instruction count does not grow (or the growth is justified, e.g. by fewer branch mispredictions) and its median cycles over the layouts get no worse than the spread between layouts on both machines. Example: the wrapping digit arithmetic (`06e17b1`) and recycling the value cache separately (`be32fc2`) together, against `1ef07c4`, two layouts each on Zen 2: decoding `canada` 2.9% fewer instructions, cycles +0.4% with a spread of 5.5–6.5% between layouts (no change in time); a small document 1.0% fewer instructions and 5.8% fewer cycles, the layouts' ranges not overlapping (a real gain).
 
+### Instruction counts in CI
+
+Every pull request is checked for added work: the CI job `instructions` builds the pull request and its base and runs [`bench/instructions.py`](../bench/instructions.py), which counts the instructions per call of the cases above under Valgrind's Cachegrind (cache simulation off) and fails if any case needs more than 2% more than the base. The counts are exact and repeat exactly (fixed hash seed, no `.pyc` files written; interpreter start-up and loading the dataset are subtracted by a run without calls), so they work on shared CI runners, where timing does not. Each version runs with its own Python package, so a pull request that changes the ABI between library and package can still be compared. What the counts cannot show are effects of caches, branch prediction and code placement; those need `bench/layouts.py` on real hardware. To run it locally:
+
+```sh
+python bench/instructions.py base/libesjson.so target/release/libesjson.so --base-python base/python
+```
+
+A change that needs more instructions on purpose (a correctness fix, a check) fails the job; the reason belongs in the pull request.
+
 To profile esjson itself, build with line tables and without stripping:
 
 ```sh
