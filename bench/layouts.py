@@ -70,7 +70,8 @@ def rev_name(rev: str) -> str:
         dirty = run(["git", "-C", ROOT, "status", "--porcelain", "--untracked-files=no"]).stdout.strip()
         head = run(["git", "-C", ROOT, "rev-parse", "--short", "HEAD"]).stdout.strip()
         return head + ("-dirty" if dirty else "")
-    return run(["git", "-C", ROOT, "rev-parse", "--short", rev]).stdout.strip()
+    # The commit, also for annotated tags (whose own object has another hash).
+    return run(["git", "-C", ROOT, "rev-parse", "--short", f"{rev}^{{commit}}"]).stdout.strip()
 
 
 def build(args) -> int:
