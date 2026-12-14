@@ -117,6 +117,14 @@ LIBS = ["json", "esjson", "esjson-utf8", "orjson", "msgspec", "ujson", "simplejs
 DIST = {"json": None, "esjson": None, "esjson-utf8": None, "rapidjson": "python-rapidjson",
         "pysimdjson": "pysimdjson"}
 OPS = ["loads_str", "loads_bytes", "dumps_str", "dumps_bytes"]
+# How reports name the variants that are not separate libraries: esjson-utf8
+# is esjson itself, called with ensure_ascii=False (the output convention of
+# orjson & co.).
+LABELS = {"esjson-utf8": "esjson (ensure_ascii=False)"}
+
+
+def label(lib: str) -> str:
+    return LABELS.get(lib, lib)
 
 
 def lib_version(lib: str) -> str:
@@ -372,7 +380,10 @@ def markdown(results: list[dict], env: dict, versions: dict) -> str:
         lines.append(f"- **{k}**: {v}")
     lines += ["", "## Library versions", ""]
     for k, v in versions.items():
-        lines.append(f"- {k}: {v}")
+        lines.append(f"- {label(k)}: {v}")
+    if any(lib in LABELS for lib in versions):
+        lines += ["", "esjson (ensure_ascii=False) is not a separate package: it is esjson called with "
+                  "`ensure_ascii=False` (`--libs esjson-utf8`)."]
     for op in OPS:
         rows = [r for r in results if r["op"] == op and "median_s" in r]
         if not rows:
@@ -402,7 +413,7 @@ def markdown(results: list[dict], env: dict, versions: dict) -> str:
                 if r.get("note"):
                     cell += " ⚠"
                 cells.append(cell)
-            lines.append(f"| {lib} | " + " | ".join(cells) + " |")
+            lines.append(f"| {label(lib)} | " + " | ".join(cells) + " |")
     changed = sorted({r.get("governor") for r in results if "governor" in r} - {env.get("governor")})
     if env.get("governor_end", env.get("governor")) != env.get("governor") or changed:
         lines += ["", "## ⚠ CPU governor changed during the run", "",
@@ -413,12 +424,12 @@ def markdown(results: list[dict], env: dict, versions: dict) -> str:
     if errs:
         lines += ["", "## Errors / unsupported", ""]
         for r in errs:
-            lines.append(f"- {r['lib']} {r['op']} {r['dataset']}: {r['error']}")
+            lines.append(f"- {label(r['lib'])} {r['op']} {r['dataset']}: {r['error']}")
     notes = [r for r in results if r.get("note")]
     if notes:
         lines += ["", "## ⚠ Output differences", ""]
         for r in notes:
-            lines.append(f"- {r['lib']} {r['op']} {r['dataset']}: {r['note']}")
+            lines.append(f"- {label(r['lib'])} {r['op']} {r['dataset']}: {r['note']}")
     return "\n".join(lines) + "\n"
 
 

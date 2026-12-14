@@ -15,6 +15,8 @@ from __future__ import annotations
 import argparse
 import json
 
+from run import LABELS  # display names of variants that are not separate libraries
+
 DATASETS = ["twitter.json", "citm_catalog.json", "canada.json", "records.json", "unicode.json", "small.json"]
 OPS = {
     "loads_str": "`loads(str)`",
@@ -94,7 +96,10 @@ def is_esjson(lib):
 
 
 def name(lib):
-    """Library column: esjson's variants in bold."""
+    """Library column: esjson's variants in bold, with their option."""
+    if lib in LABELS:
+        base, _, option = LABELS[lib].partition(" (")
+        return f"**{base}** (`{option.removesuffix(')')}`)"
     return f"**{lib}**" if is_esjson(lib) else lib
 
 

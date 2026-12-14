@@ -11,7 +11,7 @@ All numbers in this repository come from [`bench/run.py`](../bench/run.py) and c
 | `dumps_str` | serialize to `str` — what `json.dumps` returns |
 | `dumps_bytes` | serialize to UTF-8 `bytes` — what `orjson`/`msgspec` return; esjson: `esjson.dumpb` |
 
-`esjson` is esjson with stdlib defaults (`ensure_ascii=True`, i.e. output identical to `json.dumps`); `esjson-utf8` uses `ensure_ascii=False`, which is the output convention of orjson, msgspec and others (non-ASCII text is written as UTF-8, not as `\uXXXX` escapes) and therefore the fairer comparison for them.
+Encoding is measured for two esjson variants, which appear as two rows in the tables: **esjson** with the stdlib's defaults (`ensure_ascii=True`, output identical to `json.dumps`), and **esjson (`ensure_ascii=False`)**, the same library called with `ensure_ascii=False`. That is the output convention of orjson, msgspec and others (non-ASCII text is written as UTF-8, not as `\uXXXX` escapes) and therefore the fairer comparison for them. It is not a separate package; on `bench/run.py`'s command line the variant is called `esjson-utf8` (`--libs esjson,esjson-utf8`).
 
 For every case the worker process:
 
@@ -197,7 +197,7 @@ Rank by median time in each case (1 = fastest; the other esjson variant is not c
 | library | twitter | citm_catalog | canada | records | unicode | small |
 |---|---:|---:|---:|---:|---:|---:|
 | **esjson** | 733 (3.8×) | 981 (4.3×) | 291 (12.1×) | 300 (5.6×) | 281 (2.0×) | 807 ns (7.5×) |
-| **esjson-utf8** | 538 (2.8×) | 875 (3.8×) | 290 (12.1×) | 299 (5.6×) | 118 (0.8×) | 921 ns (6.6×) |
+| **esjson** (`ensure_ascii=False`) | 538 (2.8×) | 875 (3.8×) | 290 (12.1×) | 299 (5.6×) | 118 (0.8×) | 921 ns (6.6×) |
 | fastsimdjson | **778 (4.1×)** | 885 (3.9×) | 352 (14.7×) | 336 (6.3×) | 289 (2.1×) | 822 ns (7.3×) |
 | json | 191 (1.0×) | 228 (1.0×) | 24 (1.0×) | 54 (1.0×) | 141 (1.0×) | 6,036 ns (1.0×) |
 | rapidjson | 171 (0.9×) | 338 (1.5×) | 26 (1.1×) | 69 (1.3×) | 70 (0.5×) | 2,684 ns (2.2×) |
@@ -211,7 +211,7 @@ Rank by median time in each case (1 = fastest; the other esjson variant is not c
 | library | twitter | citm_catalog | canada | records | unicode |
 |---|---:|---:|---:|---:|---:|
 | **esjson** | 1.3 | 1.1 | 5.2 | 12.3 | 7.0 |
-| **esjson-utf8** | 2.3 | 1.7 | 5.2 | 12.2 | 4.5 |
+| **esjson** (`ensure_ascii=False`) | 2.3 | 1.7 | 5.2 | 12.2 | 4.5 |
 | fastsimdjson | 1.4 | 1.3 | 5.5 | 12.4 | 7.1 |
 | json | **0.6** | **0.6** | **3.0** | 7.2 | 4.0 |
 | rapidjson | 1.4 | 1.2 | 5.0 | 11.8 | 7.6 |
@@ -225,7 +225,7 @@ Rank by median time in each case (1 = fastest; the other esjson variant is not c
 | library | twitter | citm_catalog | canada | records | unicode | small |
 |---|---:|---:|---:|---:|---:|---:|
 | **esjson** | 806 (4.0×) | 1,006 (4.4×) | 280 (12.3×) | 300 (6.1×) | 290 (3.0×) | 788 ns (7.9×) |
-| **esjson-utf8** | 756 (3.8×) | 1,009 (4.4×) | 282 (12.4×) | 311 (6.3×) | **319 (3.3×)** | 863 ns (7.2×) |
+| **esjson** (`ensure_ascii=False`) | 756 (3.8×) | 1,009 (4.4×) | 282 (12.4×) | 311 (6.3×) | **319 (3.3×)** | 863 ns (7.2×) |
 | fastsimdjson | 1,165 (5.8×) | 1,724 (7.6×) | **455 (20.1×)** | **567 (11.5×)** | 247 (2.5×) | 600 ns (10.4×) |
 | json | 200 (1.0×) | 228 (1.0×) | 23 (1.0×) | 49 (1.0×) | 97 (1.0×) | 6,218 ns (1.0×) |
 | msgspec | 855 (4.3×) | 1,546 (6.8×) | 361 (15.9×) | 410 (8.3×) | 209 (2.1×) | 717 ns (8.7×) |
@@ -237,7 +237,7 @@ Rank by median time in each case (1 = fastest; the other esjson variant is not c
 | library | twitter | citm_catalog | canada | records | unicode |
 |---|---:|---:|---:|---:|---:|
 | **esjson** | 1.2 | 1.1 | 5.2 | 12.3 | 6.9 |
-| **esjson-utf8** | 1.1 | 1.1 | 5.2 | 12.3 | **2.4** |
+| **esjson** (`ensure_ascii=False`) | 1.1 | 1.1 | 5.2 | 12.3 | **2.4** |
 | fastsimdjson | 1.1 | 1.1 | 3.3 | 6.5 | 2.8 |
 | json | 1.2 | 1.1 | 5.0 | 12.7 | 6.9 |
 | msgspec | 0.6 | 0.6 | 2.8 | 6.6 | 2.5 |
