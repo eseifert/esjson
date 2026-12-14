@@ -8,7 +8,7 @@ flowchart LR
     version["<b>version</b><br/>tag signed and verified by GitHub,<br/>commit on main,<br/>version strings agree,<br/>changelog section dated"]
     build["<b>build</b><br/>8 wheels (cibuildwheel),<br/>each tested and checked<br/>by check_wheel.py"]
     sdist["<b>sdist</b><br/>a wheel built from<br/>the sdist alone, tested"]
-    test["<b>test</b><br/>installed wheels on 3.10,<br/>3.15 and 3.15t, every<br/>OS and architecture"]
+    test["<b>test</b><br/>installed wheels on 3.10,<br/>3.15 and 3.15t, every<br/>OS and architecture:<br/>tests, fallback mode,<br/>test_json, the published<br/>compatibility checks"]
     pypi["<b>PyPI</b><br/>trusted publishing,<br/>attestations"]
     crates["<b>crates.io</b><br/>trusted publishing"]
     release["<b>GitHub release</b><br/>changelog section,<br/>wheels and sdist"]

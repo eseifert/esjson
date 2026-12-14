@@ -117,6 +117,7 @@ jobs:
           uv venv -p 3.12 "$RUNNER_TEMP/venv"
           uv pip install -p "$RUNNER_TEMP/venv" sdist-wheel/*.whl pytest hypothesis
           ESJSON_TEST_INSTALLED=1 "$RUNNER_TEMP/venv/bin/python" -m pytest tests/python -q
+          ESJSON_TEST_INSTALLED=1 "$RUNNER_TEMP/venv/bin/python" bench/compat_matrix.py --check
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: sdist, path: dist/*.tar.gz, if-no-files-found: error }
 
@@ -151,8 +152,14 @@ jobs:
       - name: Same tests with the layout fast paths disabled
         run: python -m pytest tests/python -q
         env: { ESJSON_TEST_INSTALLED: "1", ESJSON_NO_FASTPATH: "1" }
+      - name: Same tests without the native backend (stdlib fallback)
+        run: python -m pytest tests/python -q
+        env: { ESJSON_TEST_INSTALLED: "1", ESJSON_DISABLE_NATIVE: "1" }
       - name: CPython's own test_json suite against the installed wheel
         run: python tests/cpython/run_test_json.py
+        env: { ESJSON_TEST_INSTALLED: "1" }
+      - name: The published compatibility checks (README) against the installed wheel
+        run: python bench/compat_matrix.py --check
         env: { ESJSON_TEST_INSTALLED: "1" }
 
   pypi:
