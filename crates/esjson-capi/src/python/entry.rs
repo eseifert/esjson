@@ -201,7 +201,9 @@ fn dump_args(a: &Api, call: &Call<'_>, base_flags: u32) -> PyResult<Option<DumpA
             b"check_circular" => set(&mut flags, D_CHECK_CIRCULAR, truthy(a, v)?),
             b"allow_nan" => set(&mut flags, D_ALLOW_NAN, truthy(a, v)?),
             b"sort_keys" => set(&mut flags, D_SORT_KEYS, truthy(a, v)?),
-            b"cls" if v == a.none => {}
+            // dumpb has no cls parameter: forwarded, so that the Python
+            // implementation raises the TypeError of its signature.
+            b"cls" if v == a.none && base_flags & super::dumps::D_BYTES == 0 => {}
             b"default" => default = v,
             b"indent" => {
                 if v == a.none {
@@ -291,7 +293,7 @@ pub(super) const LOADS_DOC: &[u8] = b"loads($module, s, *, cls=None, object_hook
 /// [`FLAG_ARRAY_HOOK`]: super::api::FLAG_ARRAY_HOOK
 pub(super) const LOADS_DOC_ARRAY_HOOK: &[u8] = b"loads($module, s, *, cls=None, object_hook=None, parse_float=None, parse_int=None, parse_constant=None, object_pairs_hook=None, array_hook=None, **kw)\n--\n\nDeserialize ``s`` (a ``str``, ``bytes`` or ``bytearray`` instance containing a JSON document) to a Python object. See :func:`json.loads`.\0";
 pub(super) const DUMPS_DOC: &[u8] = b"dumps($module, obj, *, skipkeys=False, ensure_ascii=True, check_circular=True, allow_nan=True, cls=None, indent=None, separators=None, default=None, sort_keys=False, **kw)\n--\n\nSerialize ``obj`` to a JSON formatted ``str``. See :func:`json.dumps`.\0";
-pub(super) const DUMPB_DOC: &[u8] = b"dumpb($module, obj, *, skipkeys=False, ensure_ascii=True, check_circular=True, allow_nan=True, indent=None, separators=None, default=None, sort_keys=False)\n--\n\nLike :func:`dumps` but returns UTF-8 encoded ``bytes``.\0";
+pub(super) const DUMPB_DOC: &[u8] = b"dumpb($module, obj, *, skipkeys=False, ensure_ascii=True, check_circular=True, allow_nan=True, indent=None, separators=None, default=None, sort_keys=False)\n--\n\nReturn ``dumps(obj, **options).encode(\"utf-8\", \"surrogatepass\")`` without building the ``str`` first: the options of :func:`dumps` without ``cls``, the same exceptions (docs/compatibility.md#dumpb).\0";
 
 #[allow(dead_code)]
 fn _assert_c_char(_: c_char) {}

@@ -6,11 +6,13 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- `dumpb` is specified: exactly `dumps(...).encode("utf-8", "surrogatepass")`, same options (no `cls`) and errors (docs/compatibility.md).
 - `esjson.NATIVE_ERROR`: why the native backend is not in use (`None` when it is).
 - `ESJSON_DISABLE_NATIVE=1` forces the stdlib fallback; `ESJSON_REQUIRE_NATIVE=1` makes a missing native backend an `ImportError`.
 
 ### Fixed
 
+- `dumpb(obj, cls=None)` raises `TypeError` with the native backend too: `dumpb` has no `cls` parameter.
 - `inspect.signature` of `loads` and `load` (and the type stubs) show `array_hook` only where the stdlib has it (CPython 3.15+).
 - `dumpb` has the same signature with and without the native backend (no return annotation).
 - `loads` with a custom decoder class reports a BOM and wrong input types like `json.loads` (it said "Expecting value").

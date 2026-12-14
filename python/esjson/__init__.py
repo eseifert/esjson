@@ -454,8 +454,9 @@ def dump(obj, fp, *, skipkeys=False, ensure_ascii=True, check_circular=True,
 
 def dumpb(obj, *, skipkeys=False, ensure_ascii=True, check_circular=True,
           allow_nan=True, indent=None, separators=None, default=None, sort_keys=False):
-    """Like :func:`dumps` but returns UTF-8 encoded ``bytes`` (saves the
-    final ``str`` construction)."""
+    """Return ``dumps(obj, **options).encode("utf-8", "surrogatepass")``
+    without building the ``str`` first: the options of :func:`dumps` without
+    ``cls``, the same exceptions (docs/compatibility.md#dumpb)."""
     if NATIVE:
         if separators is not None:
             item_separator, key_separator = separators

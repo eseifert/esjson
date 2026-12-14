@@ -5,9 +5,8 @@ import inspect
 import json
 import pydoc
 
-import pytest
-
 import esjson
+import pytest
 
 FUNCTIONS = ["dump", "dumps", "load", "loads"]
 CLASSES = {

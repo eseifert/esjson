@@ -58,11 +58,20 @@ You can check the matrix against other libraries yourself with `python bench/com
 
 Not part of the `json` API, available as `esjson.<name>`:
 
-* `dumpb(obj, **options) -> bytes` — like `dumps` but returns UTF-8 `bytes` (saves building the `str`).
+* `dumpb(obj, **options) -> bytes` — `dumps` as UTF-8 `bytes`, without building the `str` first ([specification](#dumpb)).
 * `get_max_depth()`, `set_max_depth(n)` — the nesting limit.
 * `get_key_cache()`, `set_key_cache(enabled)` — the process-wide cache of decoded object keys (see [security.md](security.md)).
 * `patch_stdlib()` — replace `json.loads/load/dumps/dump` process-wide, for libraries that `import json` themselves.
 * `NATIVE` — `True` when the native backend is in use; `NATIVE_ERROR` — why it is not (`None` when it is).
+
+### dumpb
+
+`esjson.dumpb(obj, *, skipkeys=False, ensure_ascii=True, check_circular=True, allow_nan=True, indent=None, separators=None, default=None, sort_keys=False)` returns exactly what `json.dumps(obj, **options).encode("utf-8", "surrogatepass")` returns, for the same options:
+
+* The result is a `bytes` object. With `ensure_ascii=True` (the default, as in `dumps`) it is pure ASCII. With `ensure_ascii=False`, non-ASCII text is UTF-8; a lone surrogate (only possible in a `str` that contains one) is written as its three-byte sequence (`surrogatepass`), which is not valid UTF-8 but is read back unchanged by `json.loads` and `esjson.loads`. There is no byte order mark and no trailing newline.
+* The options mean what they mean for `dumps`, with the same defaults. There is no `cls` and no `**kw`: any other argument raises `TypeError`, as for a Python function with this signature.
+* Errors are those of `dumps` with the same options: the same exception types, messages and notes; `default` is called with the same objects in the same order.
+* All of this holds with and without the native backend (`tests/python/test_dumpb.py`).
 
 ## Native backend and fallback
 
