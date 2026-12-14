@@ -3,6 +3,7 @@
 
     python bench/summarize.py bench/results/<run>.json [--libs json,esjson,orjson]
     python bench/summarize.py --overview bench/results/<run1>.json bench/results/<run2>.json
+    python bench/summarize.py --summary bench/results/<run1>.json bench/results/<run2>.json
 
 Prints, per operation, throughput with the speed-up over the stdlib (``×``)
 and, separately, the peak memory per call. Rows are sorted by library name;
@@ -10,7 +11,8 @@ esjson's name and the best value of each column (fastest, least memory;
 results that differ from the stdlib's excluded) are bold. The tables in README.md and
 docs/benchmarks.md are generated with this script. ``--overview`` prints one
 table for several runs (machines): esjson's speed-up over the stdlib and its
-rank among all tools, per operation and dataset.
+rank among all tools, per operation and dataset; ``--summary`` only the range
+of esjson's speed-up over all datasets, per operation and machine.
 """
 
 from __future__ import annotations
@@ -38,9 +40,13 @@ def main() -> None:
     ap.add_argument("--memory", action="store_true", help="also print peak-memory tables")
     ap.add_argument("--ranks", action="store_true", help="print esjson's rank among all tools per case")
     ap.add_argument("--overview", action="store_true", help="speed-up and rank of esjson for several runs")
+    ap.add_argument("--summary", action="store_true", help="range of esjson's speed-up for several runs")
     args = ap.parse_args()
     if args.overview:
         print_overview(args.results)
+        return
+    if args.summary:
+        print_summary(args.results)
         return
     if len(args.results) != 1:
         ap.error("several result files only with --overview")
@@ -160,6 +166,31 @@ def print_overview(paths):
                 cell = f"{base['median_s'] / r['median_s']:.1f}× · {rk[0]}/{rk[1]}"
                 cells.append(f"**{cell}**" if rk[0] <= 3 else cell)
             print(f"| {label} | {name} | " + " | ".join(cells) + " |")
+
+
+def print_summary(paths):
+    """The range of esjson's speed-up over the stdlib across all datasets,
+    per operation (stdlib defaults; dumpb against json.dumps().encode()),
+    one column per run (machine)."""
+    runs = []
+    for path in paths:
+        data = json.load(open(path))
+        runs.append((machine(data["environment"]), [r for r in data["results"] if "median_s" in r]))
+    labels = {"loads_str": "`loads(str)`", "loads_bytes": "`loads(bytes)`", "dumps_str": "`dumps()` → `str`",
+              "dumps_bytes": "`dumpb()` → `bytes`"}
+    print("| operation | " + " | ".join(name for name, _ in runs) + " |")
+    print("|---|" + "---:|" * len(runs))
+    for op, label in labels.items():
+        cells = []
+        for _, rows in runs:
+            ups = []
+            for d in DATASETS:
+                r = next((x for x in rows if x["lib"] == "esjson" and x["op"] == op and x["dataset"] == d), None)
+                base = next((x for x in rows if x["lib"] == "json" and x["op"] == op and x["dataset"] == d), None)
+                if r and base:
+                    ups.append(base["median_s"] / r["median_s"])
+            cells.append(f"{min(ups):.1f}–{max(ups):.1f}×" if ups else "–")
+        print(f"| {label} | " + " | ".join(cells) + " |")
 
 
 def print_ranks(rows, ops):

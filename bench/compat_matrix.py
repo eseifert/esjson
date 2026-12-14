@@ -4,6 +4,11 @@
 the result against the standard library itself.
 
     python bench/compat_matrix.py            # Markdown table on stdout
+    python bench/compat_matrix.py --summary  # one row: checks passed per library
+    python bench/compat_matrix.py --check    # esjson must pass every check (exit 1 otherwise)
+
+With ``ESJSON_TEST_INSTALLED=1`` the installed esjson is checked instead of
+the source tree (the release workflow does this for every wheel).
 
 A library passes a check only if it accepts the call and produces exactly
 what ``json`` produces (same output string, same Python objects, same
@@ -22,7 +27,8 @@ import sys
 from collections import OrderedDict
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, "python"))
+if not os.environ.get("ESJSON_TEST_INSTALLED"):
+    sys.path.insert(0, os.path.join(ROOT, "python"))
 
 LIBS = {
     "json": "json",
@@ -118,26 +124,53 @@ def run(lib_mod):
     return row
 
 
+def version(name, mod):
+    if name == "json":
+        return f"{sys.version_info.major}.{sys.version_info.minor}"
+    if name == "esjson":
+        return importlib.import_module(mod).__version__
+    return md.version({"rapidjson": "python-rapidjson"}.get(name, name))
+
+
+def check_esjson():
+    """Exit status 1 unless esjson (native) passes every check."""
+    esjson = importlib.import_module("esjson")
+    row = run("esjson")
+    failed = [label for (label, _), ok in zip(CHECKS, row, strict=True) if not ok]
+    print(f"esjson {esjson.__version__} from {os.path.dirname(esjson.__file__)}, native: {esjson.NATIVE}")
+    print(f"{sum(row)}/{len(CHECKS)} checks passed" + "".join(f"\n  failed: {label}" for label in failed))
+    return 0 if esjson.NATIVE and not failed else 1
+
+
 def main():
+    args = sys.argv[1:]
+    if "--check" in args:
+        return check_esjson()
     rows = {}
     versions = {}
     for name, mod in LIBS.items():
         try:
             rows[name] = run(mod)
-            versions[name] = (
-                f"{sys.version_info.major}.{sys.version_info.minor}" if name == "json"
-                else importlib.import_module(mod).__version__ if name == "esjson"
-                else md.version({"rapidjson": "python-rapidjson"}.get(name, name))
-            )
+            versions[name] = version(name, mod)
         except ImportError:
             continue
     names = list(rows)
+    if "--summary" in args:
+        # One row, libraries sorted by the number of checks passed.
+        names.sort(key=lambda n: (n not in ("json", "esjson"), -sum(rows[n])))
+        print("| | " + " | ".join(f"{n} {versions[n]}" for n in names) + " |")
+        print("|---|" + "---:|" * len(names))
+        cells = [f"{sum(rows[n])}/{len(CHECKS)}" for n in names]
+        cells = [f"**{c}**" if n == "esjson" else c for n, c in zip(names, cells, strict=True)]
+        print("| stdlib checks passed | " + " | ".join(cells) + " |")
+        return 0
     print("| check | " + " | ".join(f"{n} {versions[n]}" for n in names) + " |")
     print("|---|" + "---|" * len(names))
     for i, (label, _) in enumerate(CHECKS):
         print(f"| {label} | " + " | ".join("✅" if rows[n][i] else "❌" for n in names) + " |")
     print("| **passed** | " + " | ".join(f"**{sum(rows[n])}/{len(CHECKS)}**" for n in names) + " |")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
