@@ -2,18 +2,22 @@
 """Condensed Markdown tables from a bench/run.py result file.
 
     python bench/summarize.py bench/results/<run>.json [--libs json,esjson,orjson]
+    python bench/summarize.py --overview bench/results/<run1>.json bench/results/<run2>.json
 
 Prints, per operation, throughput with the speed-up over the stdlib (``×``)
 and, separately, the peak memory per call. Rows are sorted by library name;
 esjson's name and the best value of each column (fastest, least memory;
 results that differ from the stdlib's excluded) are bold. The tables in README.md and
-docs/benchmarks.md are generated with this script.
+docs/benchmarks.md are generated with this script. ``--overview`` prints one
+table for several runs (machines): esjson's speed-up over the stdlib and its
+rank among all tools, per operation and dataset.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import re
 
 from run import LABELS  # display names of variants that are not separate libraries
 
@@ -28,13 +32,19 @@ OPS = {
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("results")
+    ap.add_argument("results", nargs="+", help="result file(s); several only with --overview")
     ap.add_argument("--libs", default="")
     ap.add_argument("--ops", default=",".join(OPS))
     ap.add_argument("--memory", action="store_true", help="also print peak-memory tables")
     ap.add_argument("--ranks", action="store_true", help="print esjson's rank among all tools per case")
+    ap.add_argument("--overview", action="store_true", help="speed-up and rank of esjson for several runs")
     args = ap.parse_args()
-    data = json.load(open(args.results))
+    if args.overview:
+        print_overview(args.results)
+        return
+    if len(args.results) != 1:
+        ap.error("several result files only with --overview")
+    data = json.load(open(args.results[0]))
     rows = [r for r in data["results"] if "median_s" in r]
     wanted = [x for x in args.libs.split(",") if x]
 
@@ -108,6 +118,50 @@ def bold(cell, winner):
     return f"**{cell}**" if winner else cell
 
 
+def rank(rows, op, ds, var):
+    """(rank, number of tools) of esjson variant `var` (the other esjson
+    variant is not counted as a competitor), or None."""
+    case = sorted((r for r in rows if r["op"] == op and r["dataset"] == ds), key=lambda r: r["median_s"])
+    tools = [r["lib"] for r in case if r["lib"] == var or not r["lib"].startswith("esjson")]
+    return (tools.index(var) + 1, len(tools)) if var in tools else None
+
+
+def machine(env):
+    """A short name of the machine of a run, from its CPU model."""
+    cpu = env.get("cpu", "?")
+    cpu = re.sub(r"\(R\)|\(TM\)|CPU|@.*|with Radeon Graphics|AMD|Intel", "", cpu)
+    return " ".join(cpu.split())
+
+
+def print_overview(paths):
+    """esjson's speed-up over the stdlib and its rank, per operation and
+    dataset, one row per run (machine). Encoding to bytes uses the
+    ensure_ascii=False variant: the output convention of the other tools."""
+    runs = []
+    for path in paths:
+        data = json.load(open(path))
+        runs.append((machine(data["environment"]), [r for r in data["results"] if "median_s" in r]))
+    variants = {"loads_str": "esjson", "loads_bytes": "esjson", "dumps_str": "esjson", "dumps_bytes": "esjson-utf8"}
+    print("| operation | machine | " + " | ".join(d.removesuffix(".json") for d in DATASETS) + " |")
+    print("|---|---|" + "---:|" * len(DATASETS))
+    for op, var in variants.items():
+        label = OPS[op] + (" (`ensure_ascii=False`)" if var != "esjson" else "")
+        for name, rows in runs:
+            cells = []
+            for d in DATASETS:
+                r = next((x for x in rows if x["lib"] == var and x["op"] == op and x["dataset"] == d), None)
+                base = next((x for x in rows if x["lib"] == "json" and x["op"] == op and x["dataset"] == d), None)
+                base = base or next((x for x in rows if x["lib"] == "json" and x["op"] == "dumps_str"
+                                     and x["dataset"] == d), None)
+                rk = rank(rows, op, d, var)
+                if r is None or base is None or rk is None:
+                    cells.append("–")
+                    continue
+                cell = f"{base['median_s'] / r['median_s']:.1f}× · {rk[0]}/{rk[1]}"
+                cells.append(f"**{cell}**" if rk[0] <= 3 else cell)
+            print(f"| {label} | {name} | " + " | ".join(cells) + " |")
+
+
 def print_ranks(rows, ops):
     """Rank of each esjson variant among all tools (the other esjson
     variant is not counted as a competitor)."""
@@ -118,13 +172,11 @@ def print_ranks(rows, ops):
         for var, label in variants.items():
             cells = []
             for d in DATASETS:
-                case = sorted((r for r in rows if r["op"] == op and r["dataset"] == d), key=lambda r: r["median_s"])
-                tools = [r["lib"] for r in case if r["lib"] == var or not r["lib"].startswith("esjson")]
-                if var not in tools:
+                rk = rank(rows, op, d, var)
+                if rk is None:
                     cells.append("–")
                     continue
-                rank = tools.index(var) + 1
-                cells.append(f"{'**' if rank <= 3 else ''}{rank}/{len(tools)}{'**' if rank <= 3 else ''}")
+                cells.append(f"{'**' if rk[0] <= 3 else ''}{rk[0]}/{rk[1]}{'**' if rk[0] <= 3 else ''}")
             if any(c != "–" for c in cells):
                 print(f"| {OPS[op]} | {label} | " + " | ".join(cells) + " |")
 
