@@ -22,6 +22,89 @@ pub fn write_i64(out: &mut Vec<u8>, v: i64) {
     write_u64(out, v.unsigned_abs());
 }
 
+/// A window for the `format_*` functions: they write a number at its start
+/// (possibly with fixed-size writes reaching further) and return its
+/// length. For callers that keep their own output position.
+pub type NumberWindow = [u8; MAX_NUMBER_LEN];
+
+/// [`write_i64`] into a window.
+#[inline(always)]
+pub fn format_i64(w: &mut NumberWindow, v: i64) -> usize {
+    w[0] = b'-';
+    let sign = usize::from(v < 0);
+    let Some(d) = w[sign..].first_chunk_mut::<40>() else { unreachable!() };
+    sign + put_u64(d, v.unsigned_abs())
+}
+
+/// [`write_f64_repr`] into a window.
+#[inline]
+pub fn format_f64_repr(w: &mut NumberWindow, v: f64) -> usize {
+    if !v.is_finite() {
+        let t = non_finite_token(v);
+        w[..t.len()].copy_from_slice(t);
+        return t.len();
+    }
+    let bits = v.to_bits();
+    w[0] = b'-';
+    let sign = (bits >> 63) as usize;
+    let Some(o) = w[sign..].first_chunk_mut::<40>() else { unreachable!() };
+    let bits = bits & !(1 << 63);
+    if bits == 0 {
+        o[..3].copy_from_slice(b"0.0");
+        return sign + 3;
+    }
+    sign + layout_f64(o, bits)
+}
+
+/// [`write_u64`] into `w`; returns the length (at most 20; the writes end
+/// at byte 20).
+#[inline(always)]
+fn put_u64(w: &mut [u8; 40], v: u64) -> usize {
+    if v < 100 {
+        let p = 2 * v as usize;
+        let one = usize::from(v < 10);
+        w[0] = DIGIT_PAIRS[p + one];
+        w[1] = DIGIT_PAIRS[p + 1];
+        return 2 - one;
+    }
+    if v < 10_000 {
+        let (hi, lo) = (2 * (v / 100) as usize, 2 * (v % 100) as usize);
+        let digits = u32::from_le_bytes([DIGIT_PAIRS[hi], DIGIT_PAIRS[hi + 1], DIGIT_PAIRS[lo], DIGIT_PAIRS[lo + 1]]);
+        let three = u32::from(v < 1_000);
+        w[..4].copy_from_slice(&(digits >> (8 * three)).to_le_bytes());
+        return 4 - three as usize;
+    }
+    put_u64_long(w, v)
+}
+
+/// [`put_u64`] for `v >= 10_000`.
+#[inline(never)]
+fn put_u64_long(w: &mut [u8; 40], v: u64) -> usize {
+    let up_to_eight = |w: &mut [u8], v: u32| {
+        let digits = eight_digits(v);
+        let zeros = (digits.trailing_zeros() / 8).min(7);
+        let ascii = (digits | 0x3030_3030_3030_3030) >> (8 * zeros);
+        w[..8].copy_from_slice(&ascii.to_le_bytes());
+        8 - zeros as usize
+    };
+    if v < 100_000_000 {
+        return up_to_eight(w, v as u32);
+    }
+    let (hi, lo) = (v / 100_000_000, (v % 100_000_000) as u32);
+    let p = if hi < 10 {
+        w[0] = b'0' + hi as u8;
+        1
+    } else if hi < 100_000_000 {
+        up_to_eight(w, hi as u32)
+    } else {
+        let p = up_to_eight(w, (hi / 100_000_000) as u32);
+        w[p..p + 8].copy_from_slice(&eight_digits_ascii((hi % 100_000_000) as u32));
+        p + 8
+    };
+    w[p..p + 8].copy_from_slice(&eight_digits_ascii(lo));
+    p + 8
+}
+
 const DIGIT_PAIRS: &[u8; 200] = b"\
 0001020304050607080910111213141516171819\
 2021222324252627282930313233343536373839\
@@ -29,14 +112,39 @@ const DIGIT_PAIRS: &[u8; 200] = b"\
 6061626364656667686970717273747576777879\
 8081828384858687888990919293949596979899";
 
-/// Appends the decimal representation of `v`: up to eight digits at a time
-/// (SWAR) through fixed-size writes.
+/// Appends the decimal representation of `v`: up to four digits from the
+/// table of digit pairs, longer numbers up to eight digits at a time (SWAR),
+/// through fixed-size writes.
 #[inline]
 pub fn write_u64(out: &mut Vec<u8>, v: u64) {
-    if v < 10 {
-        out.push(b'0' + v as u8);
+    // Short numbers (counts, small IDs, flags) are common, and the eight-
+    // digit conversion is a chain of dependent multiplications: they take
+    // one or two table lookups and a fixed-size write instead. The length
+    // is not a branch (it varies from value to value).
+    let base = out.len();
+    if v < 100 {
+        let p = 2 * v as usize;
+        let pair = u16::from_le_bytes([DIGIT_PAIRS[p], DIGIT_PAIRS[p + 1]]);
+        // "0d" for one digit: drop the '0' (the first byte).
+        let one = u32::from(v < 10);
+        out.extend_from_slice(&(pair >> (8 * one)).to_le_bytes());
+        out.truncate(base + 2 - one as usize);
         return;
     }
+    if v < 10_000 {
+        let (hi, lo) = (2 * (v / 100) as usize, 2 * (v % 100) as usize);
+        let digits = u32::from_le_bytes([DIGIT_PAIRS[hi], DIGIT_PAIRS[hi + 1], DIGIT_PAIRS[lo], DIGIT_PAIRS[lo + 1]]);
+        let three = u32::from(v < 1_000);
+        out.extend_from_slice(&(digits >> (8 * three)).to_le_bytes());
+        out.truncate(base + 4 - three as usize);
+        return;
+    }
+    write_u64_long(out, v);
+}
+
+/// [`write_u64`] for `v >= 10_000`.
+#[inline(never)]
+fn write_u64_long(out: &mut Vec<u8>, v: u64) {
     if v < 100_000_000 {
         write_up_to_eight(out, v as u32);
         return;
@@ -92,6 +200,17 @@ pub fn write_f64_repr(out: &mut Vec<u8>, v: f64) {
         out.extend_from_slice(b"0.0");
         return;
     }
+    let base = out.len();
+    out.extend_from_slice(&[0u8; 40]);
+    let Some(o) = out[base..].first_chunk_mut() else { unreachable!() };
+    let len = layout_f64(o, bits);
+    out.truncate(base + len);
+}
+
+/// Writes the positive, finite, non-zero double with bit pattern `bits` in
+/// `repr`'s layout at the start of `o`; returns the length.
+#[inline(always)]
+fn layout_f64(o: &mut [u8; 40], bits: u64) -> usize {
     let (d, e) = shortest_decimal(bits);
     // The digits (at most 17) as three chunks (1 + 8 + 8, with leading
     // zeros) ending at buf[24]; `dig` starts at the first significant digit
@@ -128,10 +247,7 @@ pub fn write_f64_repr(out: &mut Vec<u8>, v: f64) {
     // Every layout fits in 24 bytes. Writing through a 40-byte window with
     // fixed-size copies (instead of appending variable-length pieces) avoids
     // memcpy calls; the longest copy ends at byte 35.
-    let base = out.len();
-    out.extend_from_slice(&[0u8; 40]);
-    let o = &mut out[base..];
-    let len = if !(-4 < decpt && decpt <= 16) {
+    if !(-4 < decpt && decpt <= 16) {
         // d[.ddd]e[+-]XX (at least two exponent digits)
         o[0] = dig[0];
         let mut n = 1;
@@ -171,8 +287,7 @@ pub fn write_f64_repr(out: &mut Vec<u8>, v: f64) {
         o[p] = b'.';
         o[p + 1..p + 18].copy_from_slice(&dig[p..p + 17]);
         nd + 1
-    };
-    out.truncate(base + len);
+    }
 }
 
 const POW10_U64: [u64; 20] = {
@@ -560,6 +675,9 @@ mod tests {
         let (mut a, mut b) = (Vec::new(), Vec::new());
         write_f64_repr(&mut a, v);
         repr_via_ryu(&mut b, v);
+        let mut w = [b'?'; MAX_NUMBER_LEN];
+        let n = format_f64_repr(&mut w, v);
+        assert_eq!(&w[..n], &a[..], "{:#x}", v.to_bits());
         assert_eq!(String::from_utf8(a).unwrap(), String::from_utf8(b).unwrap(), "{:#x}", v.to_bits());
     }
 
@@ -737,10 +855,17 @@ mod tests {
             state ^= state << 17;
             vals.extend([state, state >> (state % 64)]);
         }
+        // Every value of the short paths and the first of the long one.
+        vals.extend(0..=if cfg!(miri) { 120 } else { 20_000 });
         for v in vals {
             let mut o = vec![b'x'];
             write_u64(&mut o, v);
             assert_eq!(&o[1..], v.to_string().as_bytes());
+            for s in [v as i64, (v as i64).wrapping_neg()] {
+                let mut w = [b'?'; MAX_NUMBER_LEN];
+                let n = format_i64(&mut w, s);
+                assert_eq!(&w[..n], s.to_string().as_bytes());
+            }
             let s = v as i64;
             let mut o = Vec::new();
             write_i64(&mut o, s);
