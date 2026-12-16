@@ -128,6 +128,17 @@ pub trait Unit: Copy + Eq + Into<u32> + 'static {
     fn digit_run(_units: &[Self], _i: usize) -> Option<(u64, usize)> {
         None
     }
+    /// [`scan::short_string`] for byte input; `None` for wider units.
+    #[inline(always)]
+    fn short_string(_units: &[Self], _i: usize, _stop_on_control: bool) -> Option<(usize, [u64; 2])> {
+        None
+    }
+    /// [`scan::short_ascii_string`]: a short ASCII string of code-unit input
+    /// (Latin-1, UCS-2); `None` for UCS-4.
+    #[inline(always)]
+    fn short_ascii_string(_units: &[Self], _i: usize, _stop_on_control: bool) -> Option<(usize, [u64; 2])> {
+        None
+    }
 }
 
 impl Unit for u8 {
@@ -176,12 +187,25 @@ impl Unit for u8 {
     fn digit_run(units: &[u8], i: usize) -> Option<(u64, usize)> {
         digit_run(units, i)
     }
+    #[inline(always)]
+    fn short_string(units: &[u8], i: usize, stop_on_control: bool) -> Option<(usize, [u64; 2])> {
+        scan::short_string(units, i, stop_on_control)
+    }
+    #[inline(always)]
+    fn short_ascii_string(units: &[u8], i: usize, stop_on_control: bool) -> Option<(usize, [u64; 2])> {
+        let (len, words) = scan::short_string(units, i, stop_on_control)?;
+        ((words[0] | words[1]) & 0x8080_8080_8080_8080 == 0).then_some((len, words))
+    }
 }
 
 impl Unit for u16 {
     #[inline(always)]
     fn ab(self) -> u8 {
         if self < 0x80 { self as u8 } else { 0x80 }
+    }
+    #[inline(always)]
+    fn short_ascii_string(units: &[u16], i: usize, stop_on_control: bool) -> Option<(usize, [u64; 2])> {
+        scan::short_ascii_string(units, i, stop_on_control)
     }
     #[inline(always)]
     fn string_special(units: &[u16], i: usize, stop_on_control: bool) -> usize {
@@ -261,6 +285,17 @@ pub trait Sink {
     fn string(&mut self, s: Str<'_>, pos: usize) -> Result<Self::Value, Self::Error>;
     /// An object key. `pos` is the offset of its opening quote.
     fn key(&mut self, s: Str<'_>, pos: usize) -> Result<Self::Key, Self::Error>;
+    /// An object key without escapes of at most 15 bytes of UTF-8 input or
+    /// 15 ASCII characters of code-unit input, also given as `words`: its
+    /// UTF-8 bytes as two little-endian words (`words[0]` holds bytes 0–7),
+    /// with zeros after the key. A key cache can hash and compare these
+    /// words instead of the key (equal length and equal words mean equal
+    /// keys). The default calls [`Sink::key`].
+    #[inline(always)]
+    fn short_key(&mut self, s: Str<'_>, words: [u64; 2], pos: usize) -> Result<Self::Key, Self::Error> {
+        let _ = words;
+        self.key(s, pos)
+    }
     /// `[`
     fn begin_array(&mut self) -> Result<Self::Array, Self::Error>;
     /// An array element.
@@ -547,6 +582,11 @@ impl<'a, U: Unit, const UTF8: bool> Parser<'a, U, UTF8> {
         let begin = self.pos;
         let strict = self.opts.strict_strings;
         let start = begin + 1;
+        // Short strings of byte input: two word loads, no loop.
+        if let Some((len, _)) = U::short_string(input, start, strict) {
+            self.pos = start + len + 1;
+            return Ok((StrLoc::Input(start, start + len), self.opts.input_is_wtf8));
+        }
         let mut j = U::string_special(input, start, strict);
         if j < n && ab(input[j]) == b'"' {
             self.pos = j + 1;
@@ -745,8 +785,26 @@ impl<'a, U: Unit, const UTF8: bool> Parser<'a, U, UTF8> {
             return Err(Self::err(ErrorCode::ExpectingPropertyName, self.pos).into());
         }
         let at = self.pos;
-        let (loc, wtf8) = self.string()?;
-        let k = sink.key(self.str_at(loc, wtf8), at).map_err(Error::Sink)?;
+        let start = at + 1;
+        // Short keys (nearly all keys): found with a few word loads and
+        // handed to the sink with their bytes as words, which are their
+        // UTF-8 bytes (code-unit input: ASCII keys only).
+        let strict = self.opts.strict_strings;
+        let short = if !UTF8 {
+            U::short_ascii_string(self.input, start, strict)
+        } else if !self.opts.input_is_wtf8 {
+            U::short_string(self.input, start, strict)
+        } else {
+            None
+        };
+        let k = if let Some((len, words)) = short {
+            self.pos = start + len + 1;
+            let s = U::as_str(&self.input[start..start + len], UTF8, false);
+            sink.short_key(s, words, at).map_err(Error::Sink)?
+        } else {
+            let (loc, wtf8) = self.string()?;
+            sink.key(self.str_at(loc, wtf8), at).map_err(Error::Sink)?
+        };
         self.skip_ws();
         if self.peek() != Some(b':') {
             return Err(Self::err(ErrorCode::ExpectingColon, self.pos).into());

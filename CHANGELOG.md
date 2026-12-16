@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- `loads` finds and looks up short keys with a few word operations: `small.json` 16%, `citm_catalog.json` 8–10%, `records.json` 6–11% faster.
+
 ## [0.3.0] - 2026-12-14
 
 ### Added

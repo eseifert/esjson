@@ -74,6 +74,60 @@ pub fn string_special(bytes: &[u8], mut i: usize, stop_on_control: bool) -> usiz
     n
 }
 
+/// A short string at `i` (the byte after its opening quote): if the 16
+/// bytes from `i` exist and contain its closing quote, with no `\` (and,
+/// with `stop_on_control`, no byte below 0x20) before it, returns its
+/// length (0 to 15) and the 16 bytes as two little-endian words in which
+/// every byte from the quote on is zero. Otherwise `None` (longer strings,
+/// escapes, errors and the last bytes of the input take [`string_special`]).
+///
+/// Two loads and no loop: object keys are mostly this short, and the words
+/// let a key cache hash and compare a key without reading it again.
+#[inline(always)]
+pub fn short_string(bytes: &[u8], i: usize, stop_on_control: bool) -> Option<(usize, [u64; 2])> {
+    let chunk = bytes.get(i..i + 16)?;
+    let (w0, w1) = (load(chunk, 0), load(chunk, 8));
+    let special = |w: u64| {
+        let m = eq_mask(w, b'"') | eq_mask(w, b'\\');
+        (if stop_on_control { m | lt_mask(w, 0x20) } else { m }) & HI
+    };
+    // Bytes below lane `k` (k < 8; `8 * k` cannot overflow the shift).
+    let below = |k: usize| (1u64 << (8 * k)) - 1;
+    let m0 = special(w0);
+    if m0 != 0 {
+        let k = first_lane(m0);
+        return (chunk[k] == b'"').then(|| (k, [w0 & below(k), 0]));
+    }
+    // The first word holds no special byte, so the lowest flag of the
+    // second word's own mask is exact.
+    let m1 = special(w1);
+    if m1 == 0 {
+        return None;
+    }
+    let k = first_lane(m1);
+    (chunk[8 + k] == b'"').then(|| (8 + k, [w0, w1 & below(k)]))
+}
+
+/// [`short_string`] for a string of an ASCII key of code-unit input
+/// (Latin-1 bytes or UCS-2 units): the same result, if the string is ASCII
+/// (its words are then also its UTF-8 bytes), else `None`.
+#[inline(always)]
+pub fn short_ascii_string<T: Copy + Into<u32>>(
+    units: &[T],
+    i: usize,
+    stop_on_control: bool,
+) -> Option<(usize, [u64; 2])> {
+    let c = units.get(i..i + 16)?;
+    // Non-ASCII units become 0x80, which ends no string and is rejected
+    // below if it belongs to the string.
+    let mut b = [0u8; 16];
+    for (b, &u) in b.iter_mut().zip(c) {
+        *b = u.into().min(0x80) as u8;
+    }
+    let (len, words) = short_string(&b, 0, stop_on_control)?;
+    ((words[0] | words[1]) & HI == 0).then_some((len, words))
+}
+
 /// [`string_special`] for UCS-2 code units (four per 64-bit word).
 #[inline]
 pub fn string_special_u16(units: &[u16], mut i: usize, stop_on_control: bool) -> usize {
@@ -273,6 +327,44 @@ mod tests {
                             .position(|&c| c == b'"' as u16 || c == b'\\' as u16 || (ctl && c < 0x20))
                             .map_or(len, |p| p + start);
                         assert_eq!(string_special_u16(&v16, start, ctl), naive16, "{v16:?} {start}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn short_string_matches_naive() {
+        // Every length around the 8- and 16-byte limits, with special bytes
+        // (and bytes that cause borrows) before, at and after the quote.
+        let alphabet = [b'a', b'"', b'\\', 0x00, 0x1F, 0x20, 0x7F, 0x80, 0xFF, b'Z'];
+        let mut state = 0x5EED_1234_ABCD_0F51u64;
+        let rounds = if cfg!(miri) { 2 } else { 500 };
+        for len in 0..24 {
+            for _ in 0..rounds {
+                let v: Vec<u8> = (0..len)
+                    .map(|_| {
+                        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                        let r = (state >> 33) as usize;
+                        if r % 4 == 0 { alphabet[r % alphabet.len()] } else { b'a' + (r % 26) as u8 }
+                    })
+                    .collect();
+                for start in 0..=len {
+                    for ctl in [false, true] {
+                        let j = naive_special(&v, start, ctl);
+                        let want = (start + 16 <= len && j < start + 16 && v[j] == b'"').then(|| {
+                            let mut w = [0u8; 16];
+                            w[..j - start].copy_from_slice(&v[start..j]);
+                            let word = |k: usize| u64::from_le_bytes(w[k..k + 8].try_into().unwrap());
+                            (j - start, [word(0), word(8)])
+                        });
+                        assert_eq!(short_string(&v, start, ctl), want, "{v:?} {start} {ctl}");
+                        // Code units: the same, for ASCII strings only;
+                        // non-ASCII units after the quote do not matter.
+                        let ascii = want.filter(|&(n, _)| v[start..start + n].is_ascii());
+                        assert_eq!(short_ascii_string(&v, start, ctl), ascii, "{v:?} {start} {ctl}");
+                        let wide: Vec<u16> = v.iter().map(|&b| if b < 0x80 { u16::from(b) } else { 0x2022 }).collect();
+                        assert_eq!(short_ascii_string(&wide, start, ctl), ascii, "{wide:?} {start} {ctl}");
                     }
                 }
             }

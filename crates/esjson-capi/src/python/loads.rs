@@ -34,15 +34,31 @@ const VALUE_CACHE_MIN_INPUT: usize = 4096;
 ///
 /// Direct mapped (no probing, no chains): a colliding key simply replaces
 /// the slot, so adversarial keys cannot cause more than O(1) work per
-/// lookup. A hit is only taken after comparing the **full key bytes**, never
-/// on a hash match alone. Nothing survives the call: no state is shared
-/// between documents, threads or interpreters.
+/// lookup. A hit is only taken after comparing the **full key**, never on a
+/// hash match alone: a slot holds the key's length and its first 16 bytes
+/// as two words (zero-padded, so for keys of up to 16 bytes the words are
+/// the whole key), and longer keys are compared with their copy in the
+/// arena as well. Nothing survives the call: no state is shared between
+/// documents, threads or interpreters.
 #[derive(Default)]
 struct KeyCache {
-    slots: Vec<(u32, u32, Obj)>, // (arena offset, len, str object or NULL)
+    slots: Vec<KeySlot>,
+    /// Keys longer than 16 bytes (shorter ones are complete in their slot).
     arena: Vec<u8>,
     used: Vec<u16>,
 }
+
+#[derive(Clone, Copy)]
+struct KeySlot {
+    words: [u64; 2],
+    len: u32,
+    /// Arena offset of a key longer than 16 bytes.
+    off: u32,
+    /// The str object, or NULL.
+    obj: Obj,
+}
+
+const EMPTY_KEY_SLOT: KeySlot = KeySlot { words: [0; 2], len: 0, off: 0, obj: core::ptr::null_mut() };
 
 /// Buffers of a finished call, recycled by the next one on this thread:
 /// the key cache (cleared: it holds no references) and the array values.
@@ -80,52 +96,90 @@ fn load8(s: &[u8]) -> u64 {
     }
 }
 
+/// Mixes the first and last 8 bytes and the length of a string value;
+/// only used to pick a slot and to skip comparisons (correctness never
+/// depends on it).
+#[inline(always)]
+fn hash_bytes(s: &[u8]) -> u64 {
+    let a = load8(s);
+    let b = load8(&s[s.len().saturating_sub(8)..]);
+    (a ^ b.rotate_left(29) ^ (s.len() as u64)).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+}
+
+/// The first 16 bytes of a key as two little-endian words, with zeros after
+/// a shorter key: the form in which the parser hands over short keys
+/// ([`Sink::short_key`]).
+#[inline(always)]
+fn key_words(s: &[u8]) -> [u64; 2] {
+    let mut b = [0u8; 16];
+    let n = s.len().min(16);
+    b[..n].copy_from_slice(&s[..n]);
+    let (lo, hi) = b.split_at(8);
+    [u64::from_le_bytes(lo.try_into().unwrap_or_default()), u64::from_le_bytes(hi.try_into().unwrap_or_default())]
+}
+
+/// The key cache slot of a key (both caches): only picks the slot;
+/// correctness never depends on it.
+#[inline(always)]
+fn key_slot(words: [u64; 2], len: usize) -> usize {
+    // Both halves of the product: short keys differ in few low bits.
+    let p = u128::from(words[0] ^ words[1].rotate_left(29) ^ len as u64) * 0x9E37_79B9_7F4A_7C15;
+    ((p >> 64) as u64 ^ p as u64) as usize & (KEY_CACHE_SLOTS - 1)
+}
+
 impl KeyCache {
-    /// Mixes the first and last 8 bytes and the length; only used to pick
-    /// a slot and to skip comparisons (correctness never depends on it).
-    #[inline(always)]
-    fn hash(s: &[u8]) -> u64 {
-        let a = load8(s);
-        let b = load8(&s[s.len().saturating_sub(8)..]);
-        (a ^ b.rotate_left(29) ^ (s.len() as u64)).wrapping_mul(0x9E37_79B9_7F4A_7C15)
-    }
-
-    #[inline(always)]
-    fn slot(s: &[u8]) -> usize {
-        (Self::hash(s) >> 54) as usize & (KEY_CACHE_SLOTS - 1)
-    }
-
     #[inline(always)]
     fn get_or_create(&mut self, a: &Api, s: &[u8]) -> PyResult<PyRef> {
+        self.lookup(a, s, key_words(s))
+    }
+
+    /// `words` are [`key_words`] of `s`.
+    #[inline(always)]
+    fn lookup(&mut self, a: &Api, s: &[u8], words: [u64; 2]) -> PyResult<PyRef> {
         if self.slots.len() != KEY_CACHE_SLOTS {
             self.slots.clear();
-            self.slots.resize(KEY_CACHE_SLOTS, (0, 0, core::ptr::null_mut()));
+            self.slots.resize(KEY_CACHE_SLOTS, EMPTY_KEY_SLOT);
         }
-        let i = Self::slot(s);
-        let (off, len, obj) = self.slots[i];
-        if !obj.is_null()
-            && len as usize == s.len()
-            && self.arena.get(off as usize..off as usize + len as usize) == Some(s)
+        let i = key_slot(words, s.len());
+        let e = self.slots[i];
+        // Equal length and words: equal keys of up to 16 bytes; longer ones
+        // are compared completely with their arena copy.
+        if !e.obj.is_null()
+            && e.words == words
+            && e.len as usize == s.len()
+            && (s.len() <= 16 || self.arena.get(e.off as usize..e.off as usize + s.len()) == Some(s))
         {
             // SAFETY: the cache holds a strong reference to `obj`.
-            return Ok(unsafe { PyRef::borrowed(a, obj) });
+            return Ok(unsafe { PyRef::borrowed(a, e.obj) });
         }
+        self.insert(a, s, words, i)
+    }
+
+    /// A miss: creates the `str` and puts it into slot `i`.
+    #[inline(never)]
+    fn insert(&mut self, a: &Api, s: &[u8], words: [u64; 2], i: usize) -> PyResult<PyRef> {
         let k = str_from(a, s, false)?;
-        // The arena grows with the input; if it cannot, the key is simply
-        // not cached.
-        if self.arena.len() + s.len() <= u32::MAX as usize && self.arena.try_reserve(s.len()).is_ok() {
-            let off = self.arena.len() as u32;
-            self.arena.extend_from_slice(s);
-            if obj.is_null() {
-                self.used.push(i as u16);
-            } else {
-                // SAFETY: release the evicted entry's reference.
-                unsafe { (a.decref)(obj) };
+        let mut off = 0;
+        if s.len() > 16 {
+            // The arena grows with the input; if it cannot, the key is
+            // simply not cached.
+            if self.arena.len() + s.len() > u32::MAX as usize || self.arena.try_reserve(s.len()).is_err() {
+                return Ok(k);
             }
-            // SAFETY: `k` is valid; the cache keeps its own reference.
-            unsafe { (a.incref)(k.as_ptr()) };
-            self.slots[i] = (off, s.len() as u32, k.as_ptr());
+            off = self.arena.len() as u32;
+            self.arena.extend_from_slice(s);
         }
+        let old = self.slots[i].obj;
+        if old.is_null() {
+            self.used.push(i as u16);
+        } else {
+            // SAFETY: release the evicted entry's reference (a str: no
+            // finalizer can run).
+            unsafe { (a.decref)(old) };
+        }
+        // SAFETY: `k` is valid; the cache keeps its own reference.
+        unsafe { (a.incref)(k.as_ptr()) };
+        self.slots[i] = KeySlot { words, len: s.len() as u32, off, obj: k.as_ptr() };
         Ok(k)
     }
 
@@ -133,10 +187,10 @@ impl KeyCache {
     fn clear(&mut self, a: &Api) {
         for &i in &self.used {
             let slot = &mut self.slots[i as usize];
-            if !slot.2.is_null() {
+            if !slot.obj.is_null() {
                 // SAFETY: the cache owns one reference per occupied slot.
-                unsafe { (a.decref)(slot.2) };
-                slot.2 = core::ptr::null_mut();
+                unsafe { (a.decref)(slot.obj) };
+                slot.obj = core::ptr::null_mut();
             }
         }
         self.used.clear();
@@ -174,7 +228,7 @@ impl ValueCache {
             self.slots.clear();
             self.slots.resize(KEY_CACHE_SLOTS, (0, core::ptr::null_mut()));
         }
-        let hash = KeyCache::hash(s);
+        let hash = hash_bytes(s);
         let i = (hash >> 54) as usize & (KEY_CACHE_SLOTS - 1);
         let (h, obj) = self.slots[i];
         // Full comparison with the cached string's own characters.
@@ -249,13 +303,15 @@ const GC_PAUSE_MIN_INPUT: usize = 4096;
 /// Inputs up to this size use the process-wide key cache.
 const GLOBAL_KEYS_MAX_INPUT: usize = 64 * 1024;
 
-/// 24 bytes per slot; a hit is verified against the cached object's own
-/// UTF-8 bytes (full comparison).
+/// 32 bytes per slot: the key's length and first 16 bytes as in
+/// [`KeyCache`] (the whole key for up to 16 bytes); a longer key is also
+/// compared with the cached object's own UTF-8 bytes (full comparison).
 #[derive(Clone, Copy)]
 struct GlobalSlot {
-    hash: u64,
-    obj: Obj,
+    words: [u64; 2],
+    len: u32,
     generation: u32,
+    obj: Obj,
 }
 
 // SAFETY: only accessed under the mutex, with the GIL held.
@@ -268,27 +324,38 @@ static GLOBAL_KEYS: std::sync::Mutex<GlobalKeys> =
 pub(super) static GLOBAL_KEYS_ENABLED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
 
 impl GlobalKeys {
+    #[inline(always)]
     fn get_or_create(&mut self, a: &Api, s: &[u8]) -> PyResult<PyRef> {
+        self.lookup(a, s, key_words(s))
+    }
+
+    /// `words` are [`key_words`] of `s`.
+    #[inline(always)]
+    fn lookup(&mut self, a: &Api, s: &[u8], words: [u64; 2]) -> PyResult<PyRef> {
         if self.slots.len() != KEY_CACHE_SLOTS {
-            let empty = GlobalSlot { hash: 0, obj: core::ptr::null_mut(), generation: 0 };
+            let empty = GlobalSlot { words: [0; 2], len: 0, generation: 0, obj: core::ptr::null_mut() };
             self.slots = vec![empty; KEY_CACHE_SLOTS];
         }
-        let generation = self.generation;
-        let hash = KeyCache::hash(s);
-        let slot = &mut self.slots[(hash >> 54) as usize & (KEY_CACHE_SLOTS - 1)];
-        let live = !slot.obj.is_null() && slot.generation == generation;
-        if live && slot.hash == hash {
-            // Full comparison against the cached string's own bytes.
+        let i = key_slot(words, s.len());
+        let e = self.slots[i];
+        if !e.obj.is_null() && e.generation == self.generation && e.words == words && e.len as usize == s.len() {
+            // Equal length and words: equal keys of up to 16 bytes. Longer
+            // ones are compared completely with the cached string's bytes.
             // SAFETY: the cache holds a strong reference to an exact str.
-            let same = match unsafe { fast_or_utf8(a, slot.obj) } {
-                Some(bytes) => bytes == s,
-                None => false,
-            };
-            if same {
+            if s.len() <= 16 || unsafe { fast_or_utf8(a, e.obj) } == Some(s) {
                 // SAFETY: as above.
-                return Ok(unsafe { PyRef::borrowed(a, slot.obj) });
+                return Ok(unsafe { PyRef::borrowed(a, e.obj) });
             }
         }
+        self.insert(a, s, words, i)
+    }
+
+    /// A miss: creates the `str` and puts it into slot `i`.
+    #[inline(never)]
+    fn insert(&mut self, a: &Api, s: &[u8], words: [u64; 2], i: usize) -> PyResult<PyRef> {
+        let generation = self.generation;
+        let slot = &mut self.slots[i];
+        let live = !slot.obj.is_null() && slot.generation == generation;
         let k = str_from(a, s, false)?;
         if live {
             // SAFETY: release the evicted entry's reference (a str: no
@@ -297,7 +364,7 @@ impl GlobalKeys {
         }
         // SAFETY: `k` is valid; the cache keeps its own reference.
         unsafe { (a.incref)(k.as_ptr()) };
-        *slot = GlobalSlot { hash, obj: k.as_ptr(), generation };
+        *slot = GlobalSlot { words, len: s.len() as u32, generation, obj: k.as_ptr() };
         Ok(k)
     }
 
@@ -609,6 +676,29 @@ impl<'a> Sink for PySink<'a> {
             Str::Ucs2(u) => self.key_units(u, 2),
             Str::Ucs4(u) => self.key_units(u, 4),
         }
+    }
+
+    /// A short key with its [`key_words`] from the parser: the caches look it
+    /// up without reading the bytes again.
+    #[inline(always)]
+    fn short_key(&mut self, s: Str<'_>, words: [u64; 2], pos: usize) -> PyResult<PyRef> {
+        // The key's UTF-8 bytes are in the words (from code-unit input, the
+        // parser only hands over ASCII keys this way).
+        let len = match s {
+            Str::Utf8 { bytes, wtf8: false } => bytes.len(),
+            Str::Latin1(u) => u.len(),
+            Str::Ucs2(u) => u.len(),
+            _ => return self.key(s, pos),
+        };
+        let mut buf = [0u8; 16];
+        buf[..8].copy_from_slice(&words[0].to_le_bytes());
+        buf[8..].copy_from_slice(&words[1].to_le_bytes());
+        let bytes = &buf[..len.min(16)];
+        debug_assert_eq!(words, key_words(bytes));
+        if let Some(g) = self.global_keys.as_mut() {
+            return g.lookup(self.a, bytes, words);
+        }
+        self.keys.lookup(self.a, bytes, words)
     }
 
     #[inline]
