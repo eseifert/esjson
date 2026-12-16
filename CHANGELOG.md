@@ -8,6 +8,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - `loads` finds and looks up short keys with a few word operations: `small.json` 16%, `citm_catalog.json` 8–10%, `records.json` 6–11% faster.
 - `loads` of a non-ASCII `str` scans strings 8 (UCS-4) or 16 (UCS-2) characters per step: `twitter.json` as `str` 18% fewer instructions, 2% faster.
+- `dumps`/`dumpb` write lists of scalars and dict members with scalar values in tight loops: `twitter.json` 5%, `small.json` 4–7%, `records.json` 3–6% faster.
+- `dumps` checks long strings for escapes and its output for non-ASCII 32–64 bytes per step; short integers come from a table.
 
 ## [0.3.0] - 2026-12-14
 

@@ -109,6 +109,8 @@ struct Encoder<'a> {
     fp: Obj,
     /// `fp.write` failed: its exception passes through without notes.
     write_failed: bool,
+    /// The layouts [`scalar_window`] reads are verified.
+    fast_scalars: bool,
 }
 
 /// The room function for the core's `try_` string writers: makes room for
@@ -119,6 +121,46 @@ fn room_in(a: &Api) -> impl FnMut(&mut Vec<u8>, usize) -> PyResult<()> + '_ {
     move |out: &mut Vec<u8>, n: usize| {
         if out.spare_capacity_mut().len() >= n { Ok(()) } else { out.try_reserve(n).map_err(|_| no_memory(a)) }
     }
+}
+
+/// Writes the most common scalars into `v` — `None`, `True`, `False`, exact
+/// ints read in place, finite exact floats and short exact ASCII strings
+/// that need no escaping — and returns the length; `None` (nothing useful
+/// written) for anything else. Needs the layouts of `Encoder::fast_scalars`;
+/// `r` is kept alive by the caller, and nothing here runs Python code.
+#[inline(always)]
+fn scalar_window(a: &Api, ascii: bool, r: Obj, v: &mut number::NumberWindow) -> Option<usize> {
+    let l = &a.layout;
+    if r == a.none {
+        v[..4].copy_from_slice(b"null");
+        return Some(4);
+    }
+    if r == a.true_ {
+        v[..4].copy_from_slice(b"true");
+        return Some(4);
+    }
+    if r == a.false_ {
+        v[..5].copy_from_slice(b"false");
+        return Some(5);
+    }
+    // SAFETY: live object.
+    let t = unsafe { type_of(a, r) };
+    if t == a.int_type {
+        // SAFETY: exact int, verified layout.
+        return Some(number::format_i64(v, unsafe { fast::small_int(l, r) }?));
+    }
+    if t == a.float_type {
+        // SAFETY: exact float, verified ob_fval offset.
+        let x = unsafe { fast::float_value(l, r) };
+        return x.is_finite().then(|| number::format_f64_repr(v, x));
+    }
+    if t == a.str_type {
+        // SAFETY: exact str, kept alive by the caller; no Python code runs
+        // while its bytes are used.
+        let b = unsafe { fast::ascii_str(l, r) }?;
+        return escape::format_short_str(v.first_chunk_mut()?, b, ascii);
+    }
+    None
 }
 
 impl<'a> Encoder<'a> {
@@ -149,6 +191,29 @@ impl<'a> Encoder<'a> {
         self.out.try_reserve(n).map_err(|_| no_memory(self.a))
     }
 
+    /// Appends the first `n` bytes of `b` (a separator or a literal) with
+    /// one fixed-size store, within the room made for them. Written by
+    /// hand: as a call to `extend_from_slice` (`append_elements` and
+    /// `memcpy`), which LLVM chose for some layouts of the list loop, these
+    /// few bytes cost more than the item they separate.
+    #[inline(always)]
+    fn put_small<const N: usize>(&mut self, b: &[u8; N], n: usize) {
+        debug_assert!(n <= N);
+        let len = self.out.len();
+        if self.out.capacity() - len >= N {
+            // SAFETY: `N` bytes of spare capacity after the length (checked);
+            // the first `n` of them are written by this store, so the new
+            // length covers initialized bytes only.
+            unsafe {
+                self.out.as_mut_ptr().add(len).cast::<[u8; N]>().write_unaligned(*b);
+                self.out.set_len(len + n.min(N));
+            }
+        } else {
+            // Not reached: every write has its room (`room`).
+            self.out.extend_from_slice(&b[..n.min(N)]);
+        }
+    }
+
     #[inline(always)]
     fn newline(&mut self, level: usize) -> PyResult<()> {
         if let Some(ind) = self.indent {
@@ -165,7 +230,7 @@ impl<'a> Encoder<'a> {
     fn key_separator(&mut self) -> PyResult<()> {
         match self.key_sep {
             [a] => self.out.push(*a),
-            [a, b] => self.out.extend_from_slice(&[*a, *b]),
+            [a, b] => self.put_small(&[*a, *b], 2),
             sep => {
                 self.room(sep.len())?;
                 self.out.extend_from_slice(sep);
@@ -178,7 +243,7 @@ impl<'a> Encoder<'a> {
     fn separator(&mut self) -> PyResult<()> {
         match self.item_sep {
             [a] => self.out.push(*a),
-            [a, b] => self.out.extend_from_slice(&[*a, *b]),
+            [a, b] => self.put_small(&[*a, *b], 2),
             sep => {
                 self.room(sep.len())?;
                 self.out.extend_from_slice(sep);
@@ -291,15 +356,15 @@ impl<'a> Encoder<'a> {
         // Literals and numbers fit in the item's room (strings make their own).
         let a = self.a;
         if p == a.none {
-            self.out.extend_from_slice(b"null");
+            self.put_small(b"null", 4);
             return Ok(true);
         }
         if p == a.true_ {
-            self.out.extend_from_slice(b"true");
+            self.put_small(b"true", 4);
             return Ok(true);
         }
         if p == a.false_ {
-            self.out.extend_from_slice(b"false");
+            self.put_small(b"false", 5);
             return Ok(true);
         }
         // SAFETY: live object.
@@ -750,6 +815,139 @@ impl<'a> Encoder<'a> {
         Ok(())
     }
 
+    /// Writes the items of the exact list `o` from index `i` on, with their
+    /// separators, while they are exact scalars whose encoding runs no Python
+    /// code (`None`, `True`, `False`, `str`, `int`, `float`); stops at the
+    /// first other item (or the end) and returns its index. Only for single-
+    /// line output to a buffer (`dump()` flushes between items in the
+    /// general loop).
+    ///
+    /// A tight loop for the common lists of scalars: the list cannot change
+    /// meanwhile (no Python code runs), so its size is read once, and the
+    /// output position is a local variable instead of the `Vec`'s length,
+    /// which would be stored and loaded again for every write (these round
+    /// trips through memory chain from item to item). Each item is written
+    /// into a zeroed window of the spare capacity ([`scalar_window`]); the
+    /// length is set when the run ends or takes the general path for an
+    /// item (big ints, non-finite floats, strings that are long, non-ASCII
+    /// or need escapes).
+    ///
+    /// Not inlined: it runs at most once per list, and inlined into `list_fast` it
+    /// made LLVM call `extend_from_slice` out of line in the general loop.
+    #[inline(never)]
+    fn scalar_run(&mut self, o: Obj, i: Ssize) -> PyResult<Ssize> {
+        const W: usize = 48;
+        const _: () = assert!(2 + number::MAX_NUMBER_LEN <= W);
+        let Some(seps) = self.short_seps else { return Ok(i) };
+        if !self.fp.is_null() || !self.fast_scalars {
+            return Ok(i);
+        }
+        let a = self.a;
+        let l = &a.layout;
+        let (sep, sep_len) = seps.item();
+        let ascii = self.flag(D_ASCII);
+        // SAFETY: exact list on a GIL build, verified layout (caller).
+        let n = unsafe { fast::list_len(l, o) };
+        let mut k = i;
+        // Invariant: the bytes from the `Vec`'s length up to `pos` are
+        // written (initialized) and belong to the output.
+        let mut pos = self.out.len();
+        let result = loop {
+            if k >= n {
+                break Ok(());
+            }
+            if self.out.capacity() - pos < W {
+                // SAFETY: the invariant.
+                unsafe { self.out.set_len(pos) };
+                if let Err(e) = self.grow(W) {
+                    break Err(e);
+                }
+            }
+            // SAFETY: index in range; a borrowed item, kept alive by the
+            // list, which cannot change while only such items are written.
+            let r = unsafe { fast::list_item(l, o, k) };
+            // SAFETY: there are at least `W` bytes of spare capacity at
+            // `pos` (checked above); they are zeroed before the reference
+            // is made, and nothing else refers to the spare capacity while
+            // it is used (`self.out` is not touched until the next step).
+            let w: &mut [u8; W] = unsafe {
+                let p = self.out.as_mut_ptr().add(pos);
+                p.write_bytes(0, W);
+                &mut *p.cast::<[u8; W]>()
+            };
+            // The separator is written first; it counts only with the item.
+            w[..2].copy_from_slice(&sep);
+            let s = if k > 0 { sep_len } else { 0 };
+            let Some(v) = w[s..].first_chunk_mut() else { unreachable!() };
+            if let Some(len) = scalar_window(a, ascii, r, v) {
+                pos += s + len;
+                k += 1;
+                continue;
+            }
+            // SAFETY: live object.
+            let t = unsafe { type_of(a, r) };
+            if !(t == a.str_type || t == a.int_type || t == a.float_type) {
+                break Ok(());
+            }
+            if t == a.str_type {
+                // ASCII strings of any length without anything to escape:
+                // copied directly.
+                // SAFETY: exact str, kept alive by the list; no Python code
+                // runs while its bytes are used.
+                let b = unsafe { fast::ascii_str(l, r) }.unwrap_or_default();
+                if !b.is_empty()
+                    && b.len() <= escape::PIECE
+                    && esjson_core::scan::escape_special(b, 0, ascii) == b.len()
+                {
+                    let need = s + b.len() + 2;
+                    if self.out.capacity() - pos < need {
+                        // SAFETY: the invariant.
+                        unsafe { self.out.set_len(pos) };
+                        if let Err(e) = self.grow(need) {
+                            break Err(e);
+                        }
+                    }
+                    // SAFETY: `need` bytes of spare capacity at `pos`, all
+                    // written here (separator, quotes, the string).
+                    unsafe {
+                        let p = self.out.as_mut_ptr().add(pos);
+                        core::ptr::copy_nonoverlapping(sep.as_ptr(), p, s);
+                        *p.add(s) = b'"';
+                        core::ptr::copy_nonoverlapping(b.as_ptr(), p.add(s + 1), b.len());
+                        *p.add(s + 1 + b.len()) = b'"';
+                    }
+                    pos += need;
+                    k += 1;
+                    continue;
+                }
+            }
+            // Other exact scalars: the general steps (no Python code runs).
+            // SAFETY: the invariant.
+            unsafe { self.out.set_len(pos) };
+            if let Err(e) = self.room(ITEM_ROOM) {
+                break Err(e);
+            }
+            if k > 0 {
+                if let Err(e) = self.separator() {
+                    break Err(e);
+                }
+            }
+            // SAFETY: owned before anything else happens (an error message
+            // may be formatted by Python code).
+            let item = unsafe { PyRef::borrowed(a, r) };
+            if let Err(e) = self.value(item.as_ptr()) {
+                self.note(o, Note::ListItem(k));
+                break Err(e);
+            }
+            pos = self.out.len();
+            k += 1;
+        };
+        // SAFETY: the invariant (after the general steps, `pos` is the
+        // length; on their errors it is at most the length).
+        unsafe { self.out.set_len(pos.min(self.out.capacity())) };
+        result.map(|()| k)
+    }
+
     /// [`Self::seq`] for an exact list on a GIL build with a verified
     /// layout (the common case): size and items are read in place, without
     /// the variants of the general path.
@@ -774,6 +972,15 @@ impl<'a> Encoder<'a> {
         self.level += 1;
         let mut i: Ssize = 0;
         let mut result = self.newline(self.level);
+        // Lists of scalars (from a few items on; short ones, such as
+        // coordinate pairs, take the loop below) start with a run; lists are
+        // mostly of one kind, so the loop below takes everything after it.
+        if result.is_ok() && len(o) >= 4 {
+            match self.scalar_run(o, 0) {
+                Ok(k) => i = k,
+                Err(e) => result = Err(e),
+            }
+        }
         // Re-read the size each step: default() may shrink the list.
         while result.is_ok() && i < len(o) {
             if let Err(e) = self.room(ITEM_ROOM) {
@@ -1039,7 +1246,108 @@ impl<'a> Encoder<'a> {
             // thread and suspended while it blocks, so callbacks cannot
             // deadlock). Other threads cannot mutate the dict meanwhile.
             let _cs = CriticalSection::enter(a, d);
+            // Members with a short key and a value that `scalar_window` takes
+            // (most members) are written in one zeroed window of the spare
+            // capacity at a local position, like the items of
+            // `scalar_run`: the `Vec`'s length is only set before the general
+            // steps of other members and at the end. Single-line output to a
+            // buffer only.
+            let fast = self.fp.is_null() && self.fast_scalars && self.short_seps.is_some();
+            let ascii = self.flag(D_ASCII);
+            let l = &a.layout;
+            // Invariant: the bytes from the `Vec`'s length up to `out_pos` are
+            // written (initialized) and belong to the output.
+            let mut out_pos = self.out.len();
             let result = loop {
+                if fast {
+                    const W: usize = 96;
+                    const _: () = assert!(escape::MAX_SHORT_KEY_LEN + number::MAX_NUMBER_LEN <= W);
+                    if self.out.capacity() - out_pos < W {
+                        // SAFETY: the invariant.
+                        unsafe { self.out.set_len(out_pos) };
+                        if let Err(e) = self.grow(W) {
+                            break Err(e);
+                        }
+                    }
+                    let mut k: Obj = core::ptr::null_mut();
+                    let mut v: Obj = core::ptr::null_mut();
+                    // SAFETY: exact dict (or private copy); GIL held.
+                    if unsafe { (a.dict_next)(d, &mut pos, &mut k, &mut v) } == 0 {
+                        break Ok(());
+                    }
+                    let Some(seps) = self.short_seps else { unreachable!() };
+                    const K: usize = escape::MAX_SHORT_KEY_LEN;
+                    // The key's window first (the value's below, if needed).
+                    // SAFETY: at least `W` bytes of spare capacity at
+                    // `out_pos` (checked above); the first `K` are zeroed
+                    // before the reference is made, and nothing else refers to
+                    // the spare capacity while it is used.
+                    let kw: &mut [u8; K] = unsafe {
+                        let p = self.out.as_mut_ptr().add(out_pos);
+                        p.write_bytes(0, K);
+                        &mut *p.cast::<[u8; K]>()
+                    };
+                    // SAFETY: live object.
+                    let short = if unsafe { type_of(a, k) } == a.str_type {
+                        // SAFETY: exact str, kept alive by the dict; no Python
+                        // code runs while its bytes are used.
+                        match unsafe { fast::ascii_str(l, k) } {
+                            Some(b) => escape::format_short_key(kw, &seps, first, b, ascii),
+                            None => None,
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(klen) = short {
+                        first = false;
+                        // Containers (common values) skip the value's window.
+                        // SAFETY: live object.
+                        let vt = unsafe { type_of(a, v) };
+                        if vt != a.dict_type && vt != a.list_type {
+                            const V: usize = number::MAX_NUMBER_LEN;
+                            // SAFETY: `klen + V <= W` bytes of spare capacity
+                            // at `out_pos`; zeroed before the reference is
+                            // made (the key's window is no longer used).
+                            let vw: &mut [u8; V] = unsafe {
+                                let p = self.out.as_mut_ptr().add(out_pos + klen);
+                                p.write_bytes(0, V);
+                                &mut *p.cast::<[u8; V]>()
+                            };
+                            if let Some(vlen) = scalar_window(a, ascii, v, vw) {
+                                out_pos += klen + vlen;
+                                continue;
+                            }
+                        }
+                        // The key is written; the value takes the general path.
+                        out_pos += klen;
+                        // SAFETY: the invariant.
+                        unsafe { self.out.set_len(out_pos) };
+                        if let Err(e) = self.room(ITEM_ROOM) {
+                            break Err(e);
+                        }
+                        if let Err(e) = self.member(o, k, v) {
+                            break Err(e);
+                        }
+                        out_pos = self.out.len();
+                        continue;
+                    }
+                    // Other keys: the general steps.
+                    // SAFETY: the invariant.
+                    unsafe { self.out.set_len(out_pos) };
+                    if let Err(e) = self.room(ITEM_ROOM) {
+                        break Err(e);
+                    }
+                    match self.key(k, first) {
+                        Ok(false) => continue,
+                        Ok(true) => first = false,
+                        Err(e) => break Err(e),
+                    }
+                    if let Err(e) = self.member(o, k, v) {
+                        break Err(e);
+                    }
+                    out_pos = self.out.len();
+                    continue;
+                }
                 // dump(): between members, before the next one is read.
                 if let Err(e) = self.maybe_flush() {
                     break Err(e);
@@ -1062,6 +1370,12 @@ impl<'a> Encoder<'a> {
                     break Err(e);
                 }
             };
+            if fast {
+                // SAFETY: the invariant: after the last member all bytes up
+                // to `out_pos` are written; after an error it is at most the
+                // length (set before the step that failed).
+                unsafe { self.out.set_len(out_pos) };
+            }
             self.level -= 1;
             result?;
         }
@@ -1151,6 +1465,7 @@ pub(super) fn dumps_impl<'a>(
         level: 0,
         fp,
         write_failed: false,
+        fast_scalars: a.layout.has(LAYOUT_INT) && a.layout.has(LAYOUT_FLOAT) && a.layout.has(LAYOUT_STR),
     };
     enc.out.clear();
     // Start at a power of two: the writers reserve fixed-size windows (up to

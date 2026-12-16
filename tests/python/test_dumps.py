@@ -120,6 +120,60 @@ def test_dict_keys(seps, ensure_ascii, check_dumps):
     check_dumps({(1,): 0}, skipkeys=True, **opts)
 
 
+SCALARS = [None, True, False, 0, 7, -7, 99, 100, -1000, 9999, 10_000, 2**30, -(2**31), 2**63, -(2**70), 0.0, -0.0, 1.5,
+           1e22, 1e-7, -123.456, 1 / 3, float("inf"), float("-inf"), float("nan"), "", "a", "x" * 32, "x" * 33,
+           "y" * 5000, 'q"', "tab\t", "\x7f", "é", "€", "😀", "\ud800"]
+
+
+@pytest.mark.parametrize("seps", [None, (",", ":"), (", ", ": "), (" , ", ":")])
+@pytest.mark.parametrize("ensure_ascii", [True, False])
+def test_runs_of_scalars(seps, ensure_ascii, check_dumps):
+    # Lists of scalars are written in a tight run from their start: every
+    # kind of scalar, in every order, runs ended by a container (the rest
+    # takes the general loop), lists starting with a container, and long
+    # lists that grow the buffer.
+    opts = {"ensure_ascii": ensure_ascii}
+    if seps is not None:
+        opts["separators"] = seps
+    rng = random.Random(1234)
+    for n in (1, 2, 3, 10, 100, 5000):
+        items = [rng.choice(SCALARS) for _ in range(n)]
+        check_dumps(items, **opts)
+        check_dumps([[], *items, {"a": items[:3]}, *items[::-1], [items]], **opts)
+        check_dumps([{"k": 1}, *items], **opts)
+        check_dumps([items, items], indent=2, **opts)
+    # Errors inside a run carry the stdlib's notes (and leave no output).
+    check_dumps([1, 2, "x", float("nan"), 3], allow_nan=False, **opts)
+    check_dumps([1, 2.5, 2**64, float("inf")], allow_nan=False, **opts)
+    check_dumps([[1, 2], [3, float("-inf")]], allow_nan=False, **opts)
+    # Subclasses end a run (they are encoded by value, like the stdlib).
+    class I(int):
+        pass
+
+    class S(str):
+        pass
+
+    check_dumps([1, I(2), 3, S("s"), "t", True, I(-5)], **opts)
+    # Dict members with short keys and such values are written the same way.
+    keys = KEY_EDGE_CASES + ["k%d" % i for i in range(40)]
+    for n in (1, 2, 8, 100):
+        d = {rng.choice(keys): rng.choice(SCALARS) for _ in range(n)}
+        check_dumps(d, **opts)
+        check_dumps([d, {"in": d, "list": [d, 1]}, {1: d, 2.5: "x", None: [], True: {}}], **opts)
+        check_dumps({(1,): 1, **d, (2,): [d]}, skipkeys=True, **opts)
+        check_dumps(d, sort_keys=True, indent=1, **opts)
+    check_dumps({"a": 1, "b": "x", "c": float("nan"), "d": 2}, allow_nan=False, **opts)
+    check_dumps({"a": {"b": [1, {"c": float("inf")}]}}, allow_nan=False, **opts)
+    check_dumps({"a": 1, "b": object()}, **opts)
+    # dump() writes runs of scalars through the general loop (it flushes
+    # between items).
+    data = [rng.choice(SCALARS) for _ in range(30000)]
+    ours, theirs = io.StringIO(), io.StringIO()
+    esjson.dump(data, ours, **opts)
+    json.dump(data, theirs, **opts)
+    assert ours.getvalue() == theirs.getvalue()
+
+
 def test_errors(check_dumps):
     check_dumps(object())
     check_dumps([1, {"a": [object()]}])
