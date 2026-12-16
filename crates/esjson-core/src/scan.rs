@@ -219,6 +219,21 @@ pub fn string_special_u32(units: &[u32], mut i: usize, stop_on_control: bool) ->
 pub fn escape_special(bytes: &[u8], mut i: usize, ascii_only: bool) -> usize {
     let n = bytes.len();
     let start = i;
+    // Long strings: four words per step with one branch; each word's lowest
+    // flag is exact, so the first word with a flag has the answer.
+    while let Some(c) = bytes.get(i..i + 32) {
+        let m = [
+            escape_mask(load(c, 0), ascii_only),
+            escape_mask(load(c, 8), ascii_only),
+            escape_mask(load(c, 16), ascii_only),
+            escape_mask(load(c, 24), ascii_only),
+        ];
+        if m[0] | m[1] | m[2] | m[3] != 0 {
+            let k = m.iter().position(|&m| m != 0).unwrap_or(0);
+            return i + 8 * k + first_lane(m[k]);
+        }
+        i += 32;
+    }
     while i + 8 <= n {
         let m = escape_mask(load(bytes, i), ascii_only);
         if m != 0 {
@@ -291,6 +306,9 @@ pub fn short_needs_no_escape(s: &[u8], ascii_only: bool) -> bool {
 #[inline]
 pub fn is_ascii(bytes: &[u8]) -> bool {
     let n = bytes.len();
+    if n >= 64 {
+        return is_ascii_long(bytes);
+    }
     let mut i = 0;
     let mut acc = 0u64;
     while i + 8 <= n {
@@ -302,6 +320,26 @@ pub fn is_ascii(bytes: &[u8]) -> bool {
         i += 1;
     }
     acc & HI == 0 && acc & 0x80 == 0
+}
+
+/// [`is_ascii`] for at least 64 bytes (e.g. a whole output of `dumps`): 64
+/// bytes per step, their eight words combined with OR and tested once, a
+/// pattern LLVM turns into vector loads and ORs (one branch per 64 bytes
+/// instead of one per word; see G. Endignoux, "UTF-8 vs. ASCII validation
+/// in Rust", 2026).
+#[inline(never)]
+fn is_ascii_long(bytes: &[u8]) -> bool {
+    let mut chunks = bytes.chunks_exact(64);
+    for c in &mut chunks {
+        let acc = c.chunks_exact(8).fold(0u64, |acc, w| acc | load(w, 0));
+        if acc & HI != 0 {
+            return false;
+        }
+    }
+    let rest = chunks.remainder();
+    // Overlapping the bytes checked already: the last 64 (n >= 64).
+    let Some(tail) = bytes.get(bytes.len() - 64..) else { return true };
+    rest.is_empty() || tail.chunks_exact(8).fold(0u64, |acc, w| acc | load(w, 0)) & HI == 0
 }
 
 #[cfg(test)]
@@ -445,12 +483,40 @@ mod tests {
     }
 
     #[test]
+    fn long_scans_find_every_position() {
+        // Clean long strings with one special (or non-ASCII) byte at every
+        // position: the steps of 32 and 64 bytes and their remainders.
+        let lens: &[usize] = if cfg!(miri) { &[33, 65] } else { &[31, 32, 33, 63, 64, 65, 100, 200] };
+        for &len in lens {
+            for pos in 0..=len {
+                for b in [b'"', b'\\', 0x01, 0x7F, 0x80, 0xFF] {
+                    let mut v = vec![b'a'; len];
+                    if pos < len {
+                        v[pos] = b;
+                    }
+                    for start in [0, 1, 7, 8, 31].into_iter().filter(|&s| s <= len) {
+                        for ctl in [false, true] {
+                            assert_eq!(
+                                string_special(&v, start, ctl),
+                                naive_special(&v, start, ctl),
+                                "{len} {pos} {b}"
+                            );
+                            assert_eq!(escape_special(&v, start, ctl), naive_escape(&v, start, ctl), "{len} {pos} {b}");
+                        }
+                    }
+                    assert_eq!(is_ascii(&v), v.is_ascii(), "{len} {pos} {b}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn matches_naive_scan() {
         // Deterministic pseudo random bytes from an LCG.
         let mut state = 0x1234_5678_9abc_def0u64;
         let alphabet = [b'a', b'"', b'\\', 0x00, 0x1f, 0x20, 0x7e, 0x7f, 0x80, 0xff, b'x', 0xc3];
         let rounds = if cfg!(miri) { 2 } else { 200 };
-        for len in 0..40 {
+        for len in (0..40).chain([63, 64, 65, 72, 100, 129, 200]) {
             for _ in 0..rounds {
                 let v: Vec<u8> = (0..len)
                     .map(|_| {
