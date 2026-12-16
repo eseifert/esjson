@@ -688,7 +688,8 @@ impl<'a> Sink for PySink<'a> {
             Str::Utf8 { bytes, wtf8: false } => bytes.len(),
             Str::Latin1(u) => u.len(),
             Str::Ucs2(u) => u.len(),
-            _ => return self.key(s, pos),
+            Str::Ucs4(u) => u.len(),
+            Str::Utf8 { wtf8: true, .. } => return self.key(s, pos),
         };
         let mut buf = [0u8; 16];
         buf[..8].copy_from_slice(&words[0].to_le_bytes());

@@ -109,7 +109,7 @@ pub fn short_string(bytes: &[u8], i: usize, stop_on_control: bool) -> Option<(us
 }
 
 /// [`short_string`] for a string of an ASCII key of code-unit input
-/// (Latin-1 bytes or UCS-2 units): the same result, if the string is ASCII
+/// (Latin-1 bytes, UCS-2 or UCS-4 units): the same result, if the string is ASCII
 /// (its words are then also its UTF-8 bytes), else `None`.
 #[inline(always)]
 pub fn short_ascii_string<T: Copy + Into<u32>>(
@@ -128,7 +128,8 @@ pub fn short_ascii_string<T: Copy + Into<u32>>(
     ((words[0] | words[1]) & HI == 0).then_some((len, words))
 }
 
-/// [`string_special`] for UCS-2 code units (four per 64-bit word).
+/// [`string_special`] for UCS-2 code units (four per 64-bit word, sixteen
+/// per step).
 #[inline]
 pub fn string_special_u16(units: &[u16], mut i: usize, stop_on_control: bool) -> usize {
     const LO: u64 = 0x0001_0001_0001_0001;
@@ -138,14 +139,23 @@ pub fn string_special_u16(units: &[u16], mut i: usize, stop_on_control: bool) ->
         let x = w ^ (LO * c as u64);
         x.wrapping_sub(LO) & !x
     };
-    while i + 4 <= n {
-        let c = &units[i..i + 4];
+    let mask = |c: &[u16]| {
         let w = u64::from(c[0]) | u64::from(c[1]) << 16 | u64::from(c[2]) << 32 | u64::from(c[3]) << 48;
-        let mut m = eq(w, b'"' as u16) | eq(w, b'\\' as u16);
-        if stop_on_control {
-            m |= w.wrapping_sub(LO * 0x20) & !w;
+        let m = eq(w, b'"' as u16) | eq(w, b'\\' as u16);
+        (if stop_on_control { m | (w.wrapping_sub(LO * 0x20) & !w) } else { m }) & HI
+    };
+    // Sixteen units (four words) per step with one branch; each word's
+    // lowest flag is exact, so the first word with a flag has the answer.
+    while let Some(c) = units.get(i..i + 16) {
+        let m = [mask(&c[..4]), mask(&c[4..8]), mask(&c[8..12]), mask(&c[12..])];
+        if m[0] | m[1] | m[2] | m[3] != 0 {
+            let k = m.iter().position(|&m| m != 0).unwrap_or(0);
+            return i + 4 * k + (m[k].trailing_zeros() / 16) as usize;
         }
-        m &= HI;
+        i += 16;
+    }
+    while let Some(c) = units.get(i..i + 4) {
+        let m = mask(c);
         if m != 0 {
             return i + (m.trailing_zeros() / 16) as usize;
         }
@@ -161,7 +171,8 @@ pub fn string_special_u16(units: &[u16], mut i: usize, stop_on_control: bool) ->
     n
 }
 
-/// [`string_special`] for UCS-4 code units (two per 64-bit word).
+/// [`string_special`] for UCS-4 code units (two per 64-bit word, eight per
+/// step).
 #[inline]
 pub fn string_special_u32(units: &[u32], mut i: usize, stop_on_control: bool) -> usize {
     const LO: u64 = 0x0000_0001_0000_0001;
@@ -171,13 +182,22 @@ pub fn string_special_u32(units: &[u32], mut i: usize, stop_on_control: bool) ->
         let x = w ^ (LO * c as u64);
         x.wrapping_sub(LO) & !x
     };
-    while i + 2 <= n {
-        let w = u64::from(units[i]) | u64::from(units[i + 1]) << 32;
-        let mut m = eq(w, b'"' as u32) | eq(w, b'\\' as u32);
-        if stop_on_control {
-            m |= w.wrapping_sub(LO * 0x20) & !w;
+    let mask = |c: &[u32]| {
+        let w = u64::from(c[0]) | u64::from(c[1]) << 32;
+        let m = eq(w, b'"' as u32) | eq(w, b'\\' as u32);
+        (if stop_on_control { m | (w.wrapping_sub(LO * 0x20) & !w) } else { m }) & HI
+    };
+    // Eight units (four words) per step with one branch, as above.
+    while let Some(c) = units.get(i..i + 8) {
+        let m = [mask(&c[..2]), mask(&c[2..4]), mask(&c[4..6]), mask(&c[6..])];
+        if m[0] | m[1] | m[2] | m[3] != 0 {
+            let k = m.iter().position(|&m| m != 0).unwrap_or(0);
+            return i + 2 * k + (m[k].trailing_zeros() / 32) as usize;
         }
-        m &= HI;
+        i += 8;
+    }
+    while let Some(c) = units.get(i..i + 2) {
+        let m = mask(c);
         if m != 0 {
             return i + (m.trailing_zeros() / 32) as usize;
         }
@@ -305,7 +325,7 @@ mod tests {
         let alphabet: [u32; 12] =
             [b'a' as u32, b'"' as u32, b'\\' as u32, 0, 0x1f, 0x20, 0x7f, 0x80, 0xff, 0x2022, 0xD800, 0x1F600];
         let rounds = if cfg!(miri) { 2 } else { 200 };
-        for len in 0..24 {
+        for len in 0..40 {
             for _ in 0..rounds {
                 let v: Vec<u32> = (0..len)
                     .map(|_| {

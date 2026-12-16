@@ -134,7 +134,7 @@ pub trait Unit: Copy + Eq + Into<u32> + 'static {
         None
     }
     /// [`scan::short_ascii_string`]: a short ASCII string of code-unit input
-    /// (Latin-1, UCS-2); `None` for UCS-4.
+    /// (Latin-1, UCS-2, UCS-4).
     #[inline(always)]
     fn short_ascii_string(_units: &[Self], _i: usize, _stop_on_control: bool) -> Option<(usize, [u64; 2])> {
         None
@@ -227,6 +227,10 @@ impl Unit for u32 {
     #[inline(always)]
     fn ab(self) -> u8 {
         if self < 0x80 { self as u8 } else { 0x80 }
+    }
+    #[inline(always)]
+    fn short_ascii_string(units: &[u32], i: usize, stop_on_control: bool) -> Option<(usize, [u64; 2])> {
+        scan::short_ascii_string(units, i, stop_on_control)
     }
     #[inline(always)]
     fn string_special(units: &[u32], i: usize, stop_on_control: bool) -> usize {

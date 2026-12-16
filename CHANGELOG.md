@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Changed
 
 - `loads` finds and looks up short keys with a few word operations: `small.json` 16%, `citm_catalog.json` 8–10%, `records.json` 6–11% faster.
+- `loads` of a non-ASCII `str` scans strings 8 (UCS-4) or 16 (UCS-2) characters per step: `twitter.json` as `str` 18% fewer instructions, 2% faster.
 
 ## [0.3.0] - 2026-12-14
 
