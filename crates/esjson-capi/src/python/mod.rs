@@ -55,6 +55,17 @@ impl PyRef {
         PyRef(unsafe { NonNull::new_unchecked(p) })
     }
 
+    /// Takes ownership of a reference that the caller owns.
+    ///
+    /// # Safety
+    /// `p` is a valid, non-NULL object pointer whose reference the caller
+    /// owns (and hands over).
+    #[inline(always)]
+    pub unsafe fn borrowed_steal(p: Obj) -> PyRef {
+        // SAFETY: caller guarantees non-NULL.
+        PyRef(unsafe { NonNull::new_unchecked(p) })
+    }
+
     /// The raw pointer (still owned by `self`).
     #[inline(always)]
     pub fn as_ptr(&self) -> Obj {
