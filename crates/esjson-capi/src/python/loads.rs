@@ -62,7 +62,7 @@ const EMPTY_KEY_SLOT: KeySlot = KeySlot { words: [0; 2], len: 0, off: 0, obj: co
 
 /// Buffers of a finished call, recycled by the next one on this thread:
 /// the key cache (cleared: it holds no references) and the array values.
-type Spare = (KeyCache, Vec<Val>);
+type Spare = (KeyCache, Vec<PyRef>);
 
 thread_local! {
     /// Buffers recycled between calls (allocation only; no objects).
@@ -75,14 +75,19 @@ thread_local! {
 }
 
 /// A reference handed between the parser and the sink: owned (released on
-/// drop), or borrowed from an object that stays alive until the parse ends
-/// (a cache entry: evicted entries are only released after the parse, see
-/// `PySink::dead`; or `None`/`True`/`False`). Borrowing saves the reference
-/// count updates (calls into libpython) for every key that a cache provides
-/// and for those singletons: `PyDict_SetItem` takes its own references, so a
-/// dict member needs none of ours. Containers that steal a reference (list
-/// items) get an owned one (`into_raw`). The low bit of the pointer marks a
-/// borrowed reference (objects are at least 8-byte aligned).
+/// drop), or borrowed from an object that stays alive while the reference is
+/// used: a cache entry or `None`/`True`/`False`. Borrowing saves the
+/// reference count updates (calls into libpython) for every key and short
+/// value that a cache provides and for those singletons: `PyDict_SetItem`
+/// takes its own references, so a dict member needs none of ours. List items
+/// are made owned when they are pushed (the list steals them).
+///
+/// A borrowed key is used until its member is inserted, while the member's
+/// value is parsed, which may evict it from its cache: evicted keys are only
+/// released after the parse (`PySink::dead`). A borrowed value is used only
+/// until it is attached, before the next string is parsed, so the value
+/// cache releases what it evicts at once. The low bit of the pointer marks
+/// a borrowed reference (objects are at least 8-byte aligned).
 struct Val(usize);
 
 impl Val {
@@ -292,7 +297,7 @@ impl ValueCache {
     /// `s` is ASCII and 2 to `VALUE_CACHE_MAX_LEN` bytes long, and the
     /// `str` layout is verified.
     #[inline(always)]
-    fn get_or_create(&mut self, a: &Api, s: &[u8], dead: &mut Vec<Obj>) -> PyResult<Val> {
+    fn get_or_create(&mut self, a: &Api, s: &[u8]) -> PyResult<Val> {
         if self.slots.len() != KEY_CACHE_SLOTS {
             self.slots.clear();
             self.slots.resize(KEY_CACHE_SLOTS, (0, core::ptr::null_mut()));
@@ -307,7 +312,7 @@ impl ValueCache {
             // SAFETY: as above, until the parse ends.
             return Ok(unsafe { Val::borrowed(obj) });
         }
-        self.insert(a, s, i, hash, obj, dead)
+        self.insert(a, s, i, hash, obj)
     }
 
     /// A miss: creates the `str` and puts it into slot `i`, which holds
@@ -317,16 +322,16 @@ impl ValueCache {
     /// 25% more micro-ops from the decoder, 4% more cycles; see
     /// docs/benchmarks.md).
     #[inline(never)]
-    fn insert(&mut self, a: &Api, s: &[u8], i: usize, hash: u64, obj: Obj, dead: &mut Vec<Obj>) -> PyResult<Val> {
+    fn insert(&mut self, a: &Api, s: &[u8], i: usize, hash: u64, obj: Obj) -> PyResult<Val> {
         let k = str_from(a, s, false)?;
         if obj.is_null() {
             self.used.push(i as u16);
-        } else if dead.try_reserve(1).is_ok() {
-            // Released after the parse (it may be borrowed).
-            dead.push(obj);
         } else {
-            // The evicted value may still be borrowed: it stays.
-            return Ok(Val::owned(k));
+            // SAFETY: release the evicted entry's reference (a str: no
+            // finalizer can run). No borrowed value can use it: the parser
+            // attaches every value (a dict member, or an owned list item)
+            // before it parses the next string.
+            unsafe { (a.decref)(obj) };
         }
         let p = k.into_raw(); // the cache's reference
         self.slots[i] = (hash, p);
@@ -578,10 +583,11 @@ struct PySink<'a> {
     strings: Option<ValueCache>,
     global_keys: Option<std::sync::MutexGuard<'static, GlobalKeys>>,
     cbuf: Vec<u8>,
-    /// Values of the arrays under construction.
-    values: Vec<Val>,
-    /// References evicted from the caches during the parse, released when it
-    /// ends (they may still be borrowed until then, see `Val`).
+    /// Values of the arrays under construction (owned: the list steals them).
+    values: Vec<PyRef>,
+    /// Keys evicted from the key caches during the parse, released when it
+    /// ends: the key of a member is borrowed while its value is parsed,
+    /// which may evict it (see `Val`).
     dead: Vec<Obj>,
 }
 
@@ -664,7 +670,7 @@ impl PySink<'_> {
         // Strings of one character are CPython's cached singletons anyway.
         if let Some(c) = self.strings.as_mut() {
             if !wtf8 && (2..=VALUE_CACHE_MAX_LEN).contains(&s.len()) && esjson_core::scan::is_ascii(s) {
-                return c.get_or_create(self.a, s, &mut self.dead);
+                return c.get_or_create(self.a, s);
             }
         }
         str_from(self.a, s, wtf8).map(Val::owned)
@@ -799,7 +805,9 @@ impl<'a> Sink for PySink<'a> {
         if self.values.len() == self.values.capacity() && self.values.try_reserve(1).is_err() {
             return Err(no_memory(self.a));
         }
-        self.values.push(v);
+        // Owned: a borrowed value would have to stay valid until the list is
+        // made (the value cache can then release what it evicts at once).
+        self.values.push(v.into_owned(self.a));
         Ok(())
     }
 
@@ -815,11 +823,11 @@ impl<'a> Sink for PySink<'a> {
                 // The list is new and unshared: fill its slots directly
                 // (PyList_SET_ITEM), stealing the references.
                 for (i, v) in self.values.drain(start..).enumerate() {
-                    super::fast::list_store(l, list.as_ptr(), i as Ssize, v.into_raw(self.a));
+                    super::fast::list_store(l, list.as_ptr(), i as Ssize, v.into_raw());
                 }
             } else {
                 for (i, v) in self.values.drain(start..).enumerate() {
-                    if (self.a.list_set_item)(list.as_ptr(), i as Ssize, v.into_raw(self.a)) != 0 {
+                    if (self.a.list_set_item)(list.as_ptr(), i as Ssize, v.into_raw()) != 0 {
                         return Err(PyErrSet);
                     }
                 }

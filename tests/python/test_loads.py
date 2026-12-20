@@ -393,3 +393,25 @@ def test_array_hook(check_loads):
 @pytest.mark.skipif("array_hook" in (json.loads.__kwdefaults__ or {}), reason="CPython < 3.15")
 def test_array_hook_rejected_like_stdlib(check_loads):
     check_loads("[1]", array_hook=tuple)
+
+
+def test_keys_of_open_objects_survive_cache_evictions(check_loads):
+    # The keys of the members being parsed may be cache entries that inner
+    # members evict; they must stay valid (esjson releases evicted entries
+    # only when no open member uses them). Nesting beyond esjson's 32
+    # tracked keys, thousands of evictions inside, every level checked.
+    def nest(depth, inner):
+        doc = inner
+        for i in range(depth):
+            doc = '{"outer%d": %s, "after%d": [%d, "x%d"]}' % (i, doc, i, i, i)
+        return doc
+
+    inner = "[" + ", ".join('{"k%d": "v%d", "w%d": %d}' % (i, i % 300, i, i) for i in range(6000)) + "]"
+    for depth in (1, 5, 31, 32, 33, 60):
+        doc = nest(depth, inner)
+        for d in (doc, doc.encode()):
+            r = check_loads(d)
+            assert r[0] == "ok"
+    # Small documents (the process-wide key cache), repeated.
+    for i in range(50):
+        check_loads(nest(40, '{"a%d": "b"}' % i))
