@@ -22,7 +22,7 @@ pub type Obj = *mut PyObject;
 pub type Ssize = isize;
 
 /// Version of the table layout; bump on any change to [`RawApi`].
-pub const ABI_VERSION: u32 = 10;
+pub const ABI_VERSION: u32 = 11;
 
 /// Flag: free-threaded CPython build (no GIL); containers are snapshotted
 /// before iteration in `dumps`.
@@ -90,6 +90,10 @@ macro_rules! api_table {
             pub int_tag: Ssize,
             pub int_digit: Ssize,
             pub str_compact_data: Ssize,
+            /// `_PyBytes_Resize` and `PyUnicode_Resize`, or NULL: `dumps`
+            /// writes large outputs directly into the result object.
+            pub bytes_resize: Option<unsafe extern "C" fn(*mut Obj, Ssize) -> c_int>,
+            pub unicode_resize: Option<unsafe extern "C" fn(*mut Obj, Ssize) -> c_int>,
             $( pub $field: Option<unsafe extern "C" fn($($arg),*) $(-> $ret)?>, )*
         }
 
@@ -120,6 +124,8 @@ macro_rules! api_table {
             pub cs_begin: Option<unsafe extern "C" fn(*mut c_void, Obj)>,
             pub cs_end: Option<unsafe extern "C" fn(*mut c_void)>,
             pub unicode_new: Option<unsafe extern "C" fn(Ssize, u32) -> Obj>,
+            pub bytes_resize: Option<unsafe extern "C" fn(*mut Obj, Ssize) -> c_int>,
+            pub unicode_resize: Option<unsafe extern "C" fn(*mut Obj, Ssize) -> c_int>,
             /// Verified object layout for the fast paths (see `fast.rs`).
             pub layout: super::fast::Layout,
             $( pub $field: unsafe extern "C" fn($($arg),*) $(-> $ret)?, )*
@@ -165,6 +171,8 @@ macro_rules! api_table {
                     cs_begin: raw.cs_begin,
                     cs_end: raw.cs_end,
                     unicode_new: raw.unicode_new,
+                    bytes_resize: raw.bytes_resize,
+                    unicode_resize: raw.unicode_resize,
                     layout: super::fast::Layout::from_raw(raw),
                     $( $field: raw.$field?, )*
                 })

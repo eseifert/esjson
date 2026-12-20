@@ -21,7 +21,7 @@ from ctypes import c_int, c_size_t, c_ssize_t, c_uint32, c_void_p, py_object
 
 __all__ = ["available", "load_error", "Signal"]
 
-ABI_VERSION = 10
+ABI_VERSION = 11
 FLAG_FREE_THREADED = 1
 FLAG_ADD_NOTES = 2
 FLAG_EMPTY_DICT_SHORTCUT = 4
@@ -197,6 +197,7 @@ class _RawApi(ctypes.Structure):
            ("str_compact_mask", c_uint32), ("str_kind1_mask", c_uint32), ("str_kind2_mask", c_uint32),
            ("str_kind4_mask", c_uint32)]
         + [(name, c_ssize_t) for name in _LAYOUT_OFFSETS]
+        + [("bytes_resize", c_void_p), ("unicode_resize", c_void_p)]
         + [(field, c_void_p) for field, _ in _FUNCS]
     )
 
@@ -516,6 +517,8 @@ def _load():
         raw.str_kind4_mask = layout["str_kind4_mask"]
         for name in _LAYOUT_OFFSETS:
             setattr(raw, name, layout[name])
+    raw.bytes_resize = _func_addr("_PyBytes_Resize")
+    raw.unicode_resize = _func_addr("PyUnicode_Resize")
     for field, sym in _FUNCS:
         addr = _func_addr(sym)
         if addr is None:

@@ -395,6 +395,48 @@ def test_dumpb():
     assert esjson.dumpb("\ud800", ensure_ascii=False) == "\"\ud800\"".encode("utf-8", "surrogatepass")
 
 
+# Outputs above 64 KiB are written directly into the result object; these
+# cross that size (and several growth steps) in every output mode.
+LARGE = [
+    [{"id": i, "name": f"item {i}", "x": i * 0.5, "ok": i % 3 == 0, "n": None} for i in range(3000)],
+    ["\u00e9t\u00e9 \u20ac \U0001f600 " * 4] * 2000,
+    ["abc"] * 30000 + ["\u00e9"],
+    ["abc"] * 30000 + ["\ud800"],
+    {f"k{i}": list(range(i % 7)) for i in range(5000)},
+]
+
+
+@pytest.mark.parametrize("obj", LARGE, ids=range(len(LARGE)))
+@pytest.mark.parametrize("kw", [{}, {"ensure_ascii": False}, {"indent": 2}, {"indent": "\u2192"},
+                                {"separators": (",", "\u00b7")}, {"ensure_ascii": False, "indent": 1}])
+def test_large_outputs(obj, kw, check_dumps):
+    s = check_dumps(obj, **kw)[1]
+    assert type(s) is str
+    try:
+        exp = s.encode("utf-8")
+    except UnicodeEncodeError:
+        exp = s.encode("utf-8", "surrogatepass")
+    assert esjson.dumpb(obj, **kw) == exp
+    f = io.StringIO()
+    esjson.dump(obj, f, **kw)
+    assert f.getvalue() == s
+
+
+def test_large_output_error_midway():
+    class Boom:
+        pass
+
+    def default(o):
+        raise ValueError("boom")
+
+    obj = ["x" * 100] * 3000 + [Boom()]
+    for fn in (json.dumps, esjson.dumps, esjson.dumpb):
+        with pytest.raises(ValueError, match="boom"):
+            fn(obj, default=default)
+    # The thread's buffer is still usable afterwards.
+    assert esjson.dumps(["y" * 100] * 3000) == json.dumps(["y" * 100] * 3000)
+
+
 def test_float_repr_exhaustive_random():
     rng = random.Random(1234)
     vals = []

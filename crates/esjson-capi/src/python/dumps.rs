@@ -21,15 +21,15 @@ use core::sync::atomic::Ordering;
 use std::collections::HashSet;
 
 use esjson_core::format::Layout;
-use esjson_core::{escape, number};
+use esjson_core::{Buf, escape, number};
 
 use super::api::{
     FLAG_ADD_NOTES, FLAG_DICT_ITEMS_SNAPSHOT, FLAG_EMPTY_DICT_SHORTCUT, FLAG_FREE_THREADED, MAX_DEPTH, Obj, Ssize,
 };
 use super::fast::{self, LAYOUT_FLOAT, LAYOUT_INT, LAYOUT_LIST, LAYOUT_STR, LAYOUT_STR_KINDS, LAYOUT_TUPLE, StrView};
+use super::out::{Out, Target};
 use super::{
-    Api, PyErrSet, PyRef, PyResult, RaiseCode, arg_i64, call, fast_args, guard, int, no_memory, raise, str_data,
-    type_of,
+    Api, PyErrSet, PyRef, PyResult, RaiseCode, arg_i64, call, fast_args, guard, int, raise, str_data, type_of,
 };
 
 /// Dumps flags (must match `esjson/__init__.py`).
@@ -82,7 +82,7 @@ enum Note<'k> {
 
 struct Encoder<'a> {
     a: &'a Api,
-    out: Vec<u8>,
+    out: Out<'a>,
     flags: u32,
     indent: Option<&'a [u8]>,
     item_sep: &'a [u8],
@@ -117,10 +117,8 @@ struct Encoder<'a> {
 /// `n` more bytes, fallibly (piece by piece for long strings, so a long
 /// string never reserves much more than it needs).
 #[inline(always)]
-fn room_in(a: &Api) -> impl FnMut(&mut Vec<u8>, usize) -> PyResult<()> + '_ {
-    move |out: &mut Vec<u8>, n: usize| {
-        if out.spare_capacity_mut().len() >= n { Ok(()) } else { out.try_reserve(n).map_err(|_| no_memory(a)) }
-    }
+fn make_room(out: &mut Out<'_>, n: usize) -> PyResult<()> {
+    if out.spare() >= n { Ok(()) } else { out.grow(n) }
 }
 
 /// Writes the most common scalars into `v` — `None`, `True`, `False`, exact
@@ -182,13 +180,13 @@ impl<'a> Encoder<'a> {
     #[inline(always)]
     fn room(&mut self, n: usize) -> PyResult<()> {
         // Spare capacity (cannot underflow; unchecked like Vec's own check).
-        if self.out.spare_capacity_mut().len() >= n { Ok(()) } else { self.grow(n) }
+        if self.out.spare() >= n { Ok(()) } else { self.grow(n) }
     }
 
     #[cold]
     #[inline(never)]
     fn grow(&mut self, n: usize) -> PyResult<()> {
-        self.out.try_reserve(n).map_err(|_| no_memory(self.a))
+        self.out.grow(n)
     }
 
     /// Appends the first `n` bytes of `b` (a separator or a literal) with
@@ -263,7 +261,7 @@ impl<'a> Encoder<'a> {
         if d.surrogates && !ascii {
             self.surrogates = true;
         }
-        escape::try_write_str(&mut self.out, d.bytes(), ascii, room_in(self.a))
+        escape::try_write_str(&mut self.out, d.bytes(), ascii, make_room)
     }
 
     /// Writes an exact `str` from its internal representation when the
@@ -277,18 +275,18 @@ impl<'a> Encoder<'a> {
             // SAFETY: exact str, alive for this call.
             match unsafe { fast::str_view(l, p) } {
                 Some(StrView::Ascii(b)) => {
-                    return escape::try_write_str(&mut self.out, b, ascii, room_in(self.a));
+                    return escape::try_write_str(&mut self.out, b, ascii, make_room);
                 }
                 Some(StrView::Ucs1(u)) => {
-                    escape::try_write_units(&mut self.out, u, ascii, room_in(self.a))?;
+                    escape::try_write_units(&mut self.out, u, ascii, make_room)?;
                     return Ok(());
                 }
                 Some(StrView::Ucs2(u)) => {
-                    self.surrogates |= escape::try_write_units(&mut self.out, u, ascii, room_in(self.a))?;
+                    self.surrogates |= escape::try_write_units(&mut self.out, u, ascii, make_room)?;
                     return Ok(());
                 }
                 Some(StrView::Ucs4(u)) => {
-                    self.surrogates |= escape::try_write_units(&mut self.out, u, ascii, room_in(self.a))?;
+                    self.surrogates |= escape::try_write_units(&mut self.out, u, ascii, make_room)?;
                     return Ok(());
                 }
                 None => {}
@@ -296,7 +294,7 @@ impl<'a> Encoder<'a> {
         } else if l.has(LAYOUT_STR) {
             // SAFETY: exact str, alive for this call.
             if let Some(b) = unsafe { fast::ascii_str(l, p) } {
-                return escape::try_write_str(&mut self.out, b, ascii, room_in(self.a));
+                return escape::try_write_str(&mut self.out, b, ascii, make_room);
             }
         }
         self.write_str(p)
@@ -493,7 +491,7 @@ impl<'a> Encoder<'a> {
     fn write_out(&mut self) -> PyResult<()> {
         let a = self.a;
         let r = (|| {
-            let chunk = super::str_from(a, &self.out, self.surrogates)?;
+            let chunk = super::str_from(a, self.out.bytes(), self.surrogates)?;
             // SAFETY: live object (the caller's argument); NUL-terminated name.
             let write = PyRef::owned(unsafe { (a.object_get_attr_string)(self.fp, c"write".as_ptr()) })?;
             call(a, write.as_ptr(), vec![chunk])
@@ -1100,9 +1098,11 @@ impl<'a> Encoder<'a> {
         } else if k == a.none {
             text.extend_from_slice(b"null");
         } else if t == a.int_type || tf & TPFLAGS_LONG_SUBCLASS != 0 {
-            let saved = core::mem::take(&mut self.out);
+            // Written at the end of the output, then moved into `text`.
+            let start = self.out.len();
             let r = self.write_int(k);
-            text = core::mem::replace(&mut self.out, saved);
+            text.extend_from_slice(&self.out.bytes()[start..]);
+            self.out.truncate(start);
             r?;
         } else if self.flag(D_SKIPKEYS) {
             return Ok(false);
@@ -1446,7 +1446,16 @@ pub(super) fn dumps_impl<'a>(
     fp: Obj,
 ) -> PyResult<PyRef> {
     let default = if default.is_null() || default == a.none { a.default_fn } else { default };
-    let out = BUFFER.with(|b| b.take());
+    // dump() hands out pieces; dumps() and dumpb() build their result in
+    // place once it is large (see `Out`).
+    let target = if !fp.is_null() {
+        Target::Vec
+    } else if flags & D_BYTES != 0 {
+        Target::Bytes
+    } else {
+        Target::Str
+    };
+    let out = Out::new(a, BUFFER.with(|b| b.take()), target);
     let mut enc = Encoder {
         a,
         out,
@@ -1467,7 +1476,6 @@ pub(super) fn dumps_impl<'a>(
         write_failed: false,
         fast_scalars: a.layout.has(LAYOUT_INT) && a.layout.has(LAYOUT_FLOAT) && a.layout.has(LAYOUT_STR),
     };
-    enc.out.clear();
     // Start at a power of two: the writers reserve fixed-size windows (up to
     // 40 bytes), and growing an empty buffer to such an odd size first would
     // make every later doubling end at an odd size too (e.g. 4.375 instead of
@@ -1475,32 +1483,30 @@ pub(super) fn dumps_impl<'a>(
     // large call and page it in again (1,000 page faults per call measured
     // for canada.json).
     // Also the room of the top-level value (ITEM_ROOM).
-    if enc.out.try_reserve(4096).is_err() {
-        return Err(no_memory(a));
-    }
-    let result = match enc.value(obj) {
-        Ok(()) if !fp.is_null() => match enc.write_out() {
-            // SAFETY: True is a valid object.
-            Ok(()) => Ok(unsafe { PyRef::borrowed(a, a.true_) }),
-            Err(e) => Err(e),
-        },
-        Ok(()) => {
-            let o = &enc.out;
-            // SAFETY: pointer/len of a live Vec; GIL held.
-            unsafe {
-                if flags & D_BYTES != 0 {
-                    PyRef::owned((a.bytes_from_string_and_size)(o.as_ptr().cast(), o.len() as Ssize))
-                } else {
-                    super::str_from(a, o, enc.surrogates)
-                }
-            }
+    enc.out.grow(4096)?;
+    let result = enc.value(obj);
+    let (result, mut buffer) = match result {
+        Ok(()) if !fp.is_null() => {
+            let r = enc.write_out().map(|()| {
+                // SAFETY: True is a valid object.
+                unsafe { PyRef::borrowed(a, a.true_) }
+            });
+            (r, enc.out.finish(true, false).1)
         }
-        Err(e) => Err(e),
+        Ok(()) => {
+            // ensure_ascii escapes everything else, but the indentation and
+            // separators are written as given.
+            let ascii = flags & D_ASCII != 0
+                && indent.is_none_or(|i| i.is_ascii())
+                && item_sep.is_ascii()
+                && key_sep.is_ascii();
+            enc.out.finish(ascii, enc.surrogates)
+        }
+        Err(e) => (Err(e), enc.out.finish(true, false).1),
     };
-    let mut out = core::mem::take(&mut enc.out);
-    if out.capacity() <= KEEP_BUFFER {
-        out.clear();
-        BUFFER.with(|b| *b.borrow_mut() = out);
+    if buffer.capacity() <= KEEP_BUFFER {
+        buffer.clear();
+        BUFFER.with(|b| *b.borrow_mut() = buffer);
     }
     result
 }

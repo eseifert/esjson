@@ -19,6 +19,7 @@ mod dumps;
 mod entry;
 pub mod fast;
 mod loads;
+mod out;
 
 use core::ffi::c_char;
 use core::ptr::NonNull;
@@ -123,16 +124,8 @@ pub fn str_from(a: &Api, s: &[u8], surrogates: bool) -> PyResult<PyRef> {
     // skipping CPython's UTF-8 decoder. Length 0/1 keep CPython's cached
     // singletons.
     if !surrogates && s.len() >= 2 && a.layout.has(fast::LAYOUT_STR) && esjson_core::scan::is_ascii(s) {
-        if let Some(new) = a.unicode_new {
-            // SAFETY: GIL held; a new, unshared compact ASCII str of
-            // `s.len()` bytes whose data we fill before anyone can see it
-            // (PyUnicode_New already wrote the terminating NUL).
-            unsafe {
-                let o = PyRef::owned(new(s.len() as Ssize, 127))?;
-                core::ptr::copy_nonoverlapping(s.as_ptr(), fast::ascii_str_data_mut(&a.layout, o.as_ptr()), s.len());
-                return Ok(o);
-            }
-        }
+        // SAFETY: ASCII.
+        return unsafe { ascii_str(a, s) };
     }
     // SAFETY: pointer/length describe a live slice; GIL held.
     unsafe {
@@ -142,6 +135,29 @@ pub fn str_from(a: &Api, s: &[u8], surrogates: bool) -> PyResult<PyRef> {
             PyRef::owned((a.unicode_from_string_and_size)(s.as_ptr().cast(), s.len() as Ssize))
         }
     }
+}
+
+/// A new `str` from ASCII bytes: the compact str is allocated and the bytes
+/// are copied (no decoder), if the `str` layout is verified and
+/// `PyUnicode_New` is available; else through the UTF-8 decoder. Length 0
+/// and 1 give CPython's cached singletons.
+///
+/// # Safety
+/// `s` is ASCII.
+pub unsafe fn ascii_str(a: &Api, s: &[u8]) -> PyResult<PyRef> {
+    debug_assert!(esjson_core::scan::is_ascii(s));
+    if let (true, true, Some(new)) = (s.len() >= 2, a.layout.has(fast::LAYOUT_STR), a.unicode_new) {
+        // SAFETY: GIL held; a new, unshared compact ASCII str of `s.len()`
+        // bytes whose data we fill before anyone can see it (PyUnicode_New
+        // already wrote the terminating NUL); the bytes are ASCII (caller).
+        unsafe {
+            let o = PyRef::owned(new(s.len() as Ssize, 127))?;
+            core::ptr::copy_nonoverlapping(s.as_ptr(), fast::ascii_str_data_mut(&a.layout, o.as_ptr()), s.len());
+            return Ok(o);
+        }
+    }
+    // SAFETY: pointer/length describe a live slice; GIL held.
+    PyRef::owned(unsafe { (a.unicode_from_string_and_size)(s.as_ptr().cast(), s.len() as Ssize) })
 }
 
 /// Raises the private `_Signal(code, pos, alt_pos)` exception that the
