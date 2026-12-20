@@ -27,12 +27,35 @@ const MAX_NATIVE_INDENT: i64 = 1 << 16;
 
 /// The arguments of a vectorcall.
 struct Call<'a> {
+    a: &'a Api,
     pos: &'a [Obj],
-    names: Vec<Obj>,
+    /// The keyword names (a tuple of `str`, or NULL), one per `values` item.
+    kwnames: Obj,
     values: &'a [Obj],
 }
 
-unsafe fn call_args<'a>(a: &Api, args: *const Obj, nargs: Ssize, kwnames: Obj) -> Call<'a> {
+impl Call<'_> {
+    /// The keyword arguments as (name, value), borrowed from the call
+    /// (read from `kwnames` in place: no allocation per call).
+    fn keywords(&self) -> impl Iterator<Item = (Obj, Obj)> + '_ {
+        let (a, names) = (self.a, self.kwnames);
+        self.values.iter().enumerate().map(move |(i, &v)| {
+            let l = &a.layout;
+            // SAFETY: `kwnames` is a tuple with one name per keyword value
+            // (vectorcall), alive for the call; `i` is in range.
+            let k = unsafe {
+                if l.has(super::fast::LAYOUT_TUPLE) {
+                    super::fast::tuple_item(l, names, i as Ssize)
+                } else {
+                    (a.tuple_get_item)(names, i as Ssize)
+                }
+            };
+            (k, v)
+        })
+    }
+}
+
+unsafe fn call_args<'a>(a: &'a Api, args: *const Obj, nargs: Ssize, kwnames: Obj) -> Call<'a> {
     let nargs = nargs & !(1 << (Ssize::BITS - 1)); // PY_VECTORCALL_ARGUMENTS_OFFSET
     let nkw = if kwnames.is_null() {
         0
@@ -42,10 +65,8 @@ unsafe fn call_args<'a>(a: &Api, args: *const Obj, nargs: Ssize, kwnames: Obj) -
     };
     // SAFETY: vectorcall: `nargs + nkw` valid pointers.
     let all = unsafe { fast_args(args, nargs + nkw) };
-    // SAFETY: `kwnames` is a tuple of `nkw` str objects (borrowed).
-    let names: Vec<Obj> = (0..nkw).map(|i| unsafe { (a.tuple_get_item)(kwnames, i) }).collect();
     let split = (nargs as usize).min(all.len());
-    Call { pos: &all[..split], names, values: &all[split..] }
+    Call { a, pos: &all[..split], kwnames, values: &all[split..] }
 }
 
 /// `module.<attr>(*pos, **kw)` with the arguments of the current call.
@@ -56,12 +77,12 @@ fn forward(a: &Api, module: Obj, attr: &core::ffi::CStr, call: &Call<'_>) -> PyR
     // SAFETY: borrowed argument references are valid for the whole call.
     let pos: Vec<PyRef> = call.pos.iter().map(|&o| unsafe { PyRef::borrowed(a, o) }).collect();
     let args = tuple(a, pos)?;
-    let kwargs = if call.names.is_empty() {
+    let kwargs = if call.values.is_empty() {
         None
     } else {
         // SAFETY: GIL held.
         let d = PyRef::owned(unsafe { (a.dict_new)() })?;
-        for (&k, &v) in call.names.iter().zip(call.values) {
+        for (k, v) in call.keywords() {
             // SAFETY: valid objects.
             if unsafe { (a.dict_set_item)(d.as_ptr(), k, v) } != 0 {
                 return Err(PyErrSet);
@@ -75,19 +96,39 @@ fn forward(a: &Api, module: Obj, attr: &core::ffi::CStr, call: &Call<'_>) -> PyR
     PyRef::owned(unsafe { (a.object_call)(f, args.as_ptr(), kw) })
 }
 
+/// Calls `f` with the UTF-8 bytes of a keyword name (a `str` kept alive by
+/// the call): read in place for an exact ASCII `str` with the verified
+/// layout (nearly every name), else through [`str_data`]; `None` if the name
+/// cannot be read.
+fn with_name<R>(a: &Api, k: Obj, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
+    let l = &a.layout;
+    // SAFETY: live object (a call argument name).
+    if l.has(super::fast::LAYOUT_STR) && unsafe { type_of(a, k) } == a.str_type {
+        // SAFETY: exact str kept alive by the call; no Python code runs while
+        // its bytes are used.
+        if let Some(b) = unsafe { super::fast::ascii_str(l, k) } {
+            return Some(f(b));
+        }
+    }
+    // SAFETY: as above.
+    let d = unsafe { str_data(a, k) }.ok()?;
+    Some(f(d.bytes()))
+}
+
 fn name_is_loads_option(a: &Api, o: Obj) -> bool {
-    // SAFETY: kwnames items are str objects kept alive by the call.
-    let Ok(d) = (unsafe { str_data(a, o) }) else { return false };
-    matches!(
-        d.bytes(),
-        b"cls"
-            | b"object_hook"
-            | b"parse_float"
-            | b"parse_int"
-            | b"parse_constant"
-            | b"object_pairs_hook"
-            | b"array_hook"
-    )
+    with_name(a, o, |name| {
+        matches!(
+            name,
+            b"cls"
+                | b"object_hook"
+                | b"parse_float"
+                | b"parse_int"
+                | b"parse_constant"
+                | b"object_pairs_hook"
+                | b"array_hook"
+        )
+    })
+    .unwrap_or(false)
 }
 
 /// `o` is an instance of `exact` or of a subclass (identified by its
@@ -133,8 +174,7 @@ pub(super) unsafe extern "C" fn loads_entry(slf: Obj, args: *const Obj, nargs: S
     guard(|a| {
         // SAFETY: vectorcall arguments.
         let call = unsafe { call_args(a, args, nargs, kwnames) };
-        let native = call.pos.len() == 1
-            && call.names.iter().zip(call.values).all(|(&k, &v)| v == a.none && name_is_loads_option(a, k));
+        let native = call.pos.len() == 1 && call.keywords().all(|(k, v)| v == a.none && name_is_loads_option(a, k));
         if native {
             match super::loads::loads_impl(a, call.pos[0], super::loads::LOAD_STRICT, core::ptr::null_mut()) {
                 Ok(v) => return Ok(v),
@@ -168,6 +208,41 @@ impl Bytes {
     }
 }
 
+/// `indent=<int>` up to this many spaces needs no allocation.
+static SPACES: [u8; 64] = [b' '; 64];
+
+/// The keyword arguments of `dumps`/`dumpb`.
+#[derive(Clone, Copy)]
+enum DumpOption {
+    Skipkeys,
+    EnsureAscii,
+    CheckCircular,
+    AllowNan,
+    SortKeys,
+    Cls,
+    Default,
+    Indent,
+    Separators,
+    Other,
+}
+
+impl DumpOption {
+    fn of(name: &[u8]) -> DumpOption {
+        match name {
+            b"skipkeys" => DumpOption::Skipkeys,
+            b"ensure_ascii" => DumpOption::EnsureAscii,
+            b"check_circular" => DumpOption::CheckCircular,
+            b"allow_nan" => DumpOption::AllowNan,
+            b"sort_keys" => DumpOption::SortKeys,
+            b"cls" => DumpOption::Cls,
+            b"default" => DumpOption::Default,
+            b"indent" => DumpOption::Indent,
+            b"separators" => DumpOption::Separators,
+            _ => DumpOption::Other,
+        }
+    }
+}
+
 /// Options of a native `dumps`/`dumpb` call.
 struct DumpArgs {
     flags: u32,
@@ -189,23 +264,22 @@ fn dump_args(a: &Api, call: &Call<'_>, base_flags: u32) -> PyResult<Option<DumpA
     let mut indent: Option<Bytes> = None;
     let mut separators: Option<(Bytes, Bytes)> = None;
     let mut default = a.none;
-    for (&k, &v) in call.names.iter().zip(call.values) {
-        // SAFETY: kwnames items are str objects kept alive by the call.
-        let Ok(name) = (unsafe { str_data(a, k) }) else { return Ok(None) };
+    for (k, v) in call.keywords() {
+        let Some(name) = with_name(a, k, DumpOption::of) else { return Ok(None) };
         let set = |flags: &mut u32, bit: u32, on: bool| {
             if on { *flags |= bit } else { *flags &= !bit }
         };
-        match name.bytes() {
-            b"skipkeys" => set(&mut flags, D_SKIPKEYS, truthy(a, v)?),
-            b"ensure_ascii" => set(&mut flags, D_ASCII, truthy(a, v)?),
-            b"check_circular" => set(&mut flags, D_CHECK_CIRCULAR, truthy(a, v)?),
-            b"allow_nan" => set(&mut flags, D_ALLOW_NAN, truthy(a, v)?),
-            b"sort_keys" => set(&mut flags, D_SORT_KEYS, truthy(a, v)?),
+        match name {
+            DumpOption::Skipkeys => set(&mut flags, D_SKIPKEYS, truthy(a, v)?),
+            DumpOption::EnsureAscii => set(&mut flags, D_ASCII, truthy(a, v)?),
+            DumpOption::CheckCircular => set(&mut flags, D_CHECK_CIRCULAR, truthy(a, v)?),
+            DumpOption::AllowNan => set(&mut flags, D_ALLOW_NAN, truthy(a, v)?),
+            DumpOption::SortKeys => set(&mut flags, D_SORT_KEYS, truthy(a, v)?),
             // dumpb has no cls parameter: forwarded, so that the Python
             // implementation raises the TypeError of its signature.
-            b"cls" if v == a.none && base_flags & super::dumps::D_BYTES == 0 => {}
-            b"default" => default = v,
-            b"indent" => {
+            DumpOption::Cls if v == a.none && base_flags & super::dumps::D_BYTES == 0 => {}
+            DumpOption::Default => default = v,
+            DumpOption::Indent => {
                 if v == a.none {
                     indent = None;
                 } else if is_str(a, v) {
@@ -221,10 +295,13 @@ fn dump_args(a: &Api, call: &Call<'_>, base_flags: u32) -> PyResult<Option<DumpA
                     if overflow != 0 || n > MAX_NATIVE_INDENT {
                         return Ok(None);
                     }
-                    indent = Some(Bytes::Owned(vec![b' '; n.max(0) as usize])); // ' ' * n
+                    // ' ' * n
+                    let n = n.max(0) as usize;
+                    indent =
+                        Some(if n <= SPACES.len() { Bytes::Static(&SPACES[..n]) } else { Bytes::Owned(vec![b' '; n]) });
                 }
             }
-            b"separators" => {
+            DumpOption::Separators => {
                 if v == a.none {
                     separators = None;
                     continue;

@@ -10,6 +10,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - `loads` of a non-ASCII `str` scans strings 8 (UCS-4) or 16 (UCS-2) characters per step: `twitter.json` as `str` 18% fewer instructions, 2% faster.
 - `dumps`/`dumpb` write lists of scalars and dict members with scalar values in tight loops: `twitter.json` 5%, `small.json` 4–7%, `records.json` 3–6% faster.
 - `dumps` checks long strings for escapes and its output for non-ASCII 32–64 bytes per step; short integers come from a table.
+- `loads`, `dumps` and `dumpb` read keyword arguments with less work: 15–45 ns less per call (`indent=2` 45 ns).
 - `dumps`/`dumpb` format floats with Żmij (one product instead of three) and write them from registers: `canada.json` 9% fewer instructions, 4–5% faster.
 - `dumps`/`dumpb` write outputs above 64 KiB directly into the result object: about half the peak memory (records.json 12.1 → 6.8 MB), `twitter.json` 7% faster.
 
