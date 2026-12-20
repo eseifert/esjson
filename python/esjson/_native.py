@@ -256,6 +256,7 @@ LAYOUT_STR = 8       # compact ASCII str: length, state bits, inline data
 LAYOUT_INT = 16      # compact int value (one 30-bit digit)
 LAYOUT_INT_TAG = 32  # int uses lv_tag (3.12+) instead of a signed ob_size
 LAYOUT_STR_KINDS = 64  # compact non-ASCII str: kind bits, inline UCS1/UCS2/UCS4 data
+LAYOUT_BYTES = 128   # PyBytesObject: ob_size (the result of dumpb is sized in place)
 
 
 def _probe_layout(ob_type_offset):
@@ -295,6 +296,10 @@ def _probe_layout(ob_type_offset):
              and all(all(rd_ptr(id(t) + t_items + i * P) == id(x) for i, x in enumerate(t)) for t in tuples)):
         out["tuple_items"] = t_items
         out["flags"] |= LAYOUT_TUPLE
+
+    blobs = [b"", b"x", b"abc" * 100, bytes(range(256)), b"\0" * 4097]
+    if check(lambda: all(rd_ssize(id(b) + size_off) == len(b) for b in blobs)):
+        out["flags"] |= LAYOUT_BYTES
 
     floats = [0.0, -0.0, 1.5, -2.25e300, 5e-324, float("inf"), 1 / 3]
     if check(lambda: all(ctypes.c_double.from_address(id(f) + size_off).value.hex() == f.hex() for f in floats)):

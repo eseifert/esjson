@@ -13,7 +13,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - `loads` borrows cached keys and values and `None`/`True`/`False` instead of counting references: 3–6% faster (`twitter.json`, `records.json`, small documents).
 - `loads`, `dumps` and `dumpb` read keyword arguments with less work: 15–45 ns less per call (`indent=2` 45 ns).
 - `dumps`/`dumpb` format floats with Żmij (one product instead of three) and write them from registers: `canada.json` 9% fewer instructions, 4–5% faster.
-- `dumps`/`dumpb` write outputs above 64 KiB directly into the result object: about half the peak memory (records.json 12.1 → 6.8 MB), `twitter.json` 7% faster.
+- `dumps`/`dumpb` write outputs above 64 KiB directly into the result object: about half the peak memory (records.json 12.1 → 6.8 MB); `twitter.json` 25% faster.
 
 ## [0.3.0] - 2026-12-14
 

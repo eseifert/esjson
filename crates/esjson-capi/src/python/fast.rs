@@ -20,6 +20,8 @@ pub const LAYOUT_STR: u32 = 8;
 pub const LAYOUT_INT: u32 = 16;
 pub const LAYOUT_INT_TAG: u32 = 32;
 pub const LAYOUT_STR_KINDS: u32 = 64;
+/// `ob_size` of `bytes` objects (at the verified `var_size` offset).
+pub const LAYOUT_BYTES: u32 = 128;
 
 /// Verified field offsets (bytes from the object start).
 #[derive(Clone, Copy, Debug, Default)]
@@ -261,6 +263,25 @@ pub unsafe fn str_view<'a>(l: &Layout, o: Obj) -> Option<StrView<'a>> {
 pub unsafe fn ascii_str_data_mut(l: &Layout, o: Obj) -> *mut u8 {
     // SAFETY: verified data offset of compact ASCII strings.
     unsafe { (o as *mut u8).offset(l.str_ascii_data) }
+}
+
+/// Shortens a `bytes` object (`LAYOUT_BYTES`) or a compact ASCII `str`
+/// (`LAYOUT_STR`) that the caller created and nobody else has seen to `len`
+/// bytes/characters in place: the length field and the terminating NUL
+/// (the allocation keeps its size; no `realloc`).
+///
+/// # Safety
+/// `o` is such an object with room for more than `len` bytes of data at
+/// `data`, which is its data pointer.
+#[inline]
+pub unsafe fn shorten_in_place(l: &Layout, o: Obj, data: *mut u8, len: usize, is_str: bool) {
+    let off = if is_str { l.str_length } else { l.var_size };
+    // SAFETY: verified length offset of the object's type; `data` has room
+    // beyond `len` (caller).
+    unsafe {
+        (o as *mut u8).offset(off).cast::<Ssize>().write(len as Ssize);
+        data.add(len).write(0);
+    }
 }
 
 /// Value of an exact int that fits in one 30-bit digit, else None.

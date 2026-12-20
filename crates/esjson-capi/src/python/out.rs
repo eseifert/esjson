@@ -7,9 +7,12 @@
 //! short copy and no allocation for the buffer) and moves into the result
 //! object once the output outgrows [`DIRECT_MIN`]: a `bytes` object for
 //! `dumpb`, a compact ASCII `str` for `dumps`, grown by `_PyBytes_Resize` /
-//! `PyUnicode_Resize` (a `realloc`, which large blocks do by remapping pages)
-//! and shrunk to the output's size at the end. The object stays private to
-//! the encoder until it is returned.
+//! `PyUnicode_Resize` (a `realloc`; by half its size each time) and shortened
+//! to the output's length at the end — in place, by setting its length field
+//! (verified layouts), so the end of the block (at most a third of it) stays
+//! allocated with the object: shrinking it with `realloc` let glibc trim its
+//! heap, and the next call faulted every page in again (8× the kernel time).
+//! The object stays private to the encoder until it is returned.
 
 use core::ptr;
 
@@ -121,7 +124,7 @@ impl<'a> Out<'a> {
             return Ok(());
         }
         if !self.obj.is_null() {
-            return self.resize_object(need.max(self.cap.saturating_mul(2)).min(isize::MAX as usize));
+            return self.resize_object(need.max(self.cap.saturating_add(self.cap / 2)).min(isize::MAX as usize));
         }
         if self.target == Target::Vec || need <= DIRECT_MIN {
             // SAFETY: the first `len` bytes of the spare capacity are
@@ -263,7 +266,18 @@ impl<'a> Out<'a> {
                 return super::str_from(a, self.bytes(), surrogates);
             }
             if self.len < self.cap {
-                self.resize_object(self.len.max(1))?;
+                if self.target == Target::Str || a.layout.has(fast::LAYOUT_BYTES) {
+                    // Shortened in place: giving the end of the block back to
+                    // the allocator (`realloc`) let glibc trim its heap, and
+                    // the next call faulted every page in again.
+                    // SAFETY: our object, unseen, with `cap > len` bytes of
+                    // data at `ptr` (a str target has the verified layout).
+                    unsafe {
+                        fast::shorten_in_place(&a.layout, self.obj, self.ptr, self.len, self.target == Target::Str)
+                    };
+                } else {
+                    self.resize_object(self.len.max(1))?;
+                }
             }
             let o = core::mem::replace(&mut self.obj, ptr::null_mut());
             PyRef::owned(o)
