@@ -74,6 +74,17 @@ def _esjson(name):
     return m
 
 
+class _ascii_false:
+    """`f(x, ensure_ascii=False)`: the worker's loops call `f` directly with
+    the keyword (``call``), as a program would."""
+
+    def __init__(self, f):
+        self.f = f
+
+    def __call__(self, x):
+        return self.f(x, ensure_ascii=False)
+
+
 def adapter(lib: str, op: str):
     if lib == "json":
         m = importlib.import_module("json")
@@ -84,8 +95,10 @@ def adapter(lib: str, op: str):
         return {"loads_str": m.loads, "loads_bytes": m.loads, "dumps_str": m.dumps, "dumps_bytes": m.dumpb}.get(op)
     if lib == "esjson-utf8":  # ensure_ascii=False: same output contract as orjson & co.
         m = _esjson(lib)
-        return {"dumps_str": lambda o: m.dumps(o, ensure_ascii=False),
-                "dumps_bytes": lambda o: m.dumpb(o, ensure_ascii=False)}.get(op)
+        f = {"dumps_str": m.dumps, "dumps_bytes": m.dumpb}.get(op)
+        # Called with the keyword argument directly (see `_ascii_false`), not
+        # through a Python function, whose call would be measured too.
+        return f and _ascii_false(f)
     if lib == "orjson":
         m = importlib.import_module("orjson")
         return {"loads_str": m.loads, "loads_bytes": m.loads, "dumps_bytes": m.dumps}.get(op)
@@ -280,8 +293,13 @@ def worker(lib: str, op: str, dataset: str, samples: int, min_time: float, fresh
     loops = 1
     while True:
         t0 = time.perf_counter()
-        for _ in range(loops):
-            fn(arg)
+        if isinstance(fn, _ascii_false):
+            f = fn.f
+            for _ in range(loops):
+                f(arg, ensure_ascii=False)
+        else:
+            for _ in range(loops):
+                fn(arg)
         dt = time.perf_counter() - t0
         if dt >= min_time:
             break
@@ -307,8 +325,13 @@ def worker(lib: str, op: str, dataset: str, samples: int, min_time: float, fresh
         inputs = make_inputs()
         gc.collect()
         t0 = time.perf_counter()
-        for x in inputs:
-            fn(x)
+        if isinstance(fn, _ascii_false):
+            f = fn.f
+            for x in inputs:
+                f(x, ensure_ascii=False)
+        else:
+            for x in inputs:
+                fn(x)
         times.append((time.perf_counter() - t0) / loops)
         del inputs
     med = statistics.median(times)
