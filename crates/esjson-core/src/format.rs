@@ -1,6 +1,8 @@
 //! Output layout: indentation and separators, with the exact semantics of
 //! `json.dumps(indent=..., separators=...)`.
 
+use crate::Buf;
+
 /// Layout options for serializers.
 #[derive(Clone, Copy, Debug)]
 pub struct Layout<'a> {
@@ -24,7 +26,7 @@ impl<'a> Layout<'a> {
 
     /// Writes a newline and the indentation for `level` (no-op without indent).
     #[inline]
-    pub fn newline(&self, out: &mut Vec<u8>, level: usize) {
+    pub fn newline<B: Buf + ?Sized>(&self, out: &mut B, level: usize) {
         if let Some(ind) = self.indent {
             out.push(b'\n');
             for _ in 0..level {
@@ -47,7 +49,7 @@ impl<'a> Layout<'a> {
 
     /// Writes the separator between two items of a container at `level`.
     #[inline]
-    pub fn item_separator(&self, out: &mut Vec<u8>, level: usize) {
+    pub fn item_separator<B: Buf + ?Sized>(&self, out: &mut B, level: usize) {
         out.extend_from_slice(self.item_sep);
         self.newline(out, level);
     }

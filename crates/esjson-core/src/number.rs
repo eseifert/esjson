@@ -4,6 +4,7 @@
 //! round-trip digits, `repr` style exponent rules), which is what `json.dumps`
 //! emits.
 
+use crate::Buf;
 use crate::pow10::{POW10_128, POW10_MAX, POW10_MIN};
 
 const _: () = assert!(POW10_128.len() as i32 == POW10_MAX - POW10_MIN + 1);
@@ -15,7 +16,7 @@ pub const MAX_NUMBER_LEN: usize = 41;
 
 /// Appends the decimal representation of `v`.
 #[inline]
-pub fn write_i64(out: &mut Vec<u8>, v: i64) {
+pub fn write_i64<B: Buf + ?Sized>(out: &mut B, v: i64) {
     if v < 0 {
         out.push(b'-');
     }
@@ -116,7 +117,7 @@ const DIGIT_PAIRS: &[u8; 200] = b"\
 /// table of digit pairs, longer numbers up to eight digits at a time (SWAR),
 /// through fixed-size writes.
 #[inline]
-pub fn write_u64(out: &mut Vec<u8>, v: u64) {
+pub fn write_u64<B: Buf + ?Sized>(out: &mut B, v: u64) {
     // Short numbers (counts, small IDs, flags) are common, and the eight-
     // digit conversion is a chain of dependent multiplications: they take
     // one or two table lookups and a fixed-size write instead. The length
@@ -144,7 +145,7 @@ pub fn write_u64(out: &mut Vec<u8>, v: u64) {
 
 /// [`write_u64`] for `v >= 10_000`.
 #[inline(never)]
-fn write_u64_long(out: &mut Vec<u8>, v: u64) {
+fn write_u64_long<B: Buf + ?Sized>(out: &mut B, v: u64) {
     if v < 100_000_000 {
         write_up_to_eight(out, v as u32);
         return;
@@ -166,7 +167,7 @@ fn write_u64_long(out: &mut Vec<u8>, v: u64) {
 /// Appends `v < 10^8` without leading zeros ("0" for 0): one 8-byte write
 /// of the digits moved to the front, then a truncation.
 #[inline(always)]
-fn write_up_to_eight(out: &mut Vec<u8>, v: u32) {
+fn write_up_to_eight<B: Buf + ?Sized>(out: &mut B, v: u32) {
     let digits = eight_digits(v);
     // Leading zero digits are the low zero bytes (memory order); keep at
     // least one digit.
@@ -186,7 +187,7 @@ fn write_up_to_eight(out: &mut Vec<u8>, v: u32) {
 /// closest to the exact binary value (ties: even last digit) — the same
 /// digits as David Gay's `dtoa` mode 0 used by CPython; see
 /// [`shortest_decimal`]. They are written in `repr`'s layout directly.
-pub fn write_f64_repr(out: &mut Vec<u8>, v: f64) {
+pub fn write_f64_repr<B: Buf + ?Sized>(out: &mut B, v: f64) {
     if !v.is_finite() {
         out.extend_from_slice(non_finite_token(v));
         return;
@@ -202,7 +203,7 @@ pub fn write_f64_repr(out: &mut Vec<u8>, v: f64) {
     }
     let base = out.len();
     out.extend_from_slice(&[0u8; 40]);
-    let Some(o) = out[base..].first_chunk_mut() else { unreachable!() };
+    let Some(o) = out.as_mut_slice()[base..].first_chunk_mut() else { unreachable!() };
     let len = layout_f64(o, bits);
     out.truncate(base + len);
 }

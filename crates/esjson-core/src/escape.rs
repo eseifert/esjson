@@ -1,12 +1,13 @@
 //! JSON string escaping, byte-for-byte identical to CPython's
 //! `json.encoder.encode_basestring` / `encode_basestring_ascii`.
 
+use crate::Buf;
 use crate::scan;
 
 const HEX: &[u8; 16] = b"0123456789abcdef";
 
 #[inline]
-fn push_u_escape(out: &mut Vec<u8>, cu: u32) {
+fn push_u_escape<B: Buf + ?Sized>(out: &mut B, cu: u32) {
     out.extend_from_slice(&[
         b'\\',
         b'u',
@@ -18,7 +19,7 @@ fn push_u_escape(out: &mut Vec<u8>, cu: u32) {
 }
 
 #[inline]
-fn push_ascii_escape(out: &mut Vec<u8>, b: u8) {
+fn push_ascii_escape<B: Buf + ?Sized>(out: &mut B, b: u8) {
     match b {
         b'"' => out.extend_from_slice(b"\\\""),
         b'\\' => out.extend_from_slice(b"\\\\"),
@@ -96,7 +97,7 @@ pub const MAX_SHORT_KEY_LEN: usize = 40;
 /// (UTF-16 surrogate pairs above U+FFFF) and DEL as `\u007f`, so the output
 /// is pure ASCII. Without it only `"`, `\` and control characters are
 /// escaped and the bytes are copied through unchanged.
-pub fn write_str(out: &mut Vec<u8>, s: &[u8], ascii_only: bool) {
+pub fn write_str<B: Buf + ?Sized>(out: &mut B, s: &[u8], ascii_only: bool) {
     let n = s.len();
     if n <= 32 && scan::short_needs_no_escape(s, ascii_only) {
         // Most keys and many values: a window pre-filled with quotes and
@@ -104,7 +105,7 @@ pub fn write_str(out: &mut Vec<u8>, s: &[u8], ascii_only: bool) {
         // already the closing quote.
         let base = out.len();
         out.extend_from_slice(&[b'"'; 34]);
-        copy_short(&mut out[base + 1..base + 1 + n], s);
+        copy_short(&mut out.as_mut_slice()[base + 1..base + 1 + n], s);
         out.truncate(base + n + 2);
         return;
     }
@@ -134,7 +135,7 @@ pub fn format_short_str(w: &mut [u8; SHORT_STR_WINDOW], s: &[u8], ascii_only: bo
 
 /// [`write_str`] without the quotes: at most six bytes per input byte. `s`
 /// must not end inside a multi-byte sequence.
-fn write_str_body(out: &mut Vec<u8>, s: &[u8], ascii_only: bool) {
+fn write_str_body<B: Buf + ?Sized>(out: &mut B, s: &[u8], ascii_only: bool) {
     let n = s.len();
     let mut i = scan::escape_special(s, 0, ascii_only);
     if i == n {
@@ -214,14 +215,20 @@ impl ShortSeps {
 /// escaping: one fixed-size window instead of three appends. Returns false
 /// and appends nothing otherwise.
 #[inline(always)]
-pub fn write_short_key(out: &mut Vec<u8>, seps: &ShortSeps, first: bool, s: &[u8], ascii_only: bool) -> bool {
+pub fn write_short_key<B: Buf + ?Sized>(
+    out: &mut B,
+    seps: &ShortSeps,
+    first: bool,
+    s: &[u8],
+    ascii_only: bool,
+) -> bool {
     let n = s.len();
     if n > 32 || !scan::short_needs_no_escape(s, ascii_only) {
         return false;
     }
     let base = out.len();
     out.extend_from_slice(&[b'"'; MAX_SHORT_KEY_LEN]);
-    let Some(w) = out[base..].first_chunk_mut() else { unreachable!() };
+    let Some(w) = out.as_mut_slice()[base..].first_chunk_mut() else { unreachable!() };
     let len = put_short_key(w, seps, first, s);
     out.truncate(base + len);
     true
@@ -289,7 +296,7 @@ fn copy_short(dst: &mut [u8], src: &[u8]) {
 /// UCS-4 (`u32`), i.e. CPython's internal representations — as a quoted
 /// JSON string, exactly like [`write_str`] on its (WTF-)8 encoding. Returns
 /// true if a lone surrogate was written raw (only without `ascii_only`).
-pub fn write_units<T: Copy + Into<u32>>(out: &mut Vec<u8>, units: &[T], ascii_only: bool) -> bool {
+pub fn write_units<T: Copy + Into<u32>, B: Buf + ?Sized>(out: &mut B, units: &[T], ascii_only: bool) -> bool {
     out.push(b'"');
     let surrogates = write_units_body(out, units, ascii_only);
     out.push(b'"');
@@ -298,7 +305,7 @@ pub fn write_units<T: Copy + Into<u32>>(out: &mut Vec<u8>, units: &[T], ascii_on
 
 /// [`write_units`] without the quotes: at most twelve bytes per unit, plus
 /// four bytes of working space.
-fn write_units_body<T: Copy + Into<u32>>(out: &mut Vec<u8>, units: &[T], ascii_only: bool) -> bool {
+fn write_units_body<T: Copy + Into<u32>, B: Buf + ?Sized>(out: &mut B, units: &[T], ascii_only: bool) -> bool {
     if ascii_only {
         // Output is mostly escapes for non-ASCII text. Escape 16 units at a
         // time into a local buffer (12 bytes per unit at most: a surrogate
@@ -334,7 +341,7 @@ fn write_units_body<T: Copy + Into<u32>>(out: &mut Vec<u8>, units: &[T], ascii_o
     // put_utf8), write by index, then truncate.
     let base = out.len();
     out.resize(base + units.len() * 6 + 4, 0);
-    let buf = &mut out[base..];
+    let buf = &mut out.as_mut_slice()[base..];
     let mut j = 0;
     let mut surrogates = false;
     for &u in units {
@@ -354,7 +361,7 @@ fn write_units_body<T: Copy + Into<u32>>(out: &mut Vec<u8>, units: &[T], ascii_o
 
 /// Appends the (WTF-)8 encoding of code units (see [`write_units`]); returns
 /// true if a lone surrogate was encoded.
-pub fn encode_units<T: Copy + Into<u32>>(out: &mut Vec<u8>, units: &[T]) -> bool {
+pub fn encode_units<T: Copy + Into<u32>, B: Buf + ?Sized>(out: &mut B, units: &[T]) -> bool {
     crate::utf8::encode(out, units)
 }
 
@@ -392,7 +399,7 @@ fn put_ascii_escape(buf: &mut [u8], j: usize, b: u8) -> usize {
 /// surrogates (possible in WTF-8 input, e.g. DOM strings parsed with lone
 /// surrogates allowed) are written as `\uXXXX` escapes even without
 /// `ascii_only`. Used by the C API serializers.
-pub fn write_str_utf8(out: &mut Vec<u8>, s: &[u8], ascii_only: bool) {
+pub fn write_str_utf8<B: Buf + ?Sized>(out: &mut B, s: &[u8], ascii_only: bool) {
     if ascii_only || core::str::from_utf8(s).is_ok() {
         write_str(out, s, ascii_only);
         return;
@@ -405,7 +412,7 @@ pub fn write_str_utf8(out: &mut Vec<u8>, s: &[u8], ascii_only: bool) {
 
 /// The body of [`write_str_utf8`] for text that is not valid UTF-8: at most
 /// six bytes per input byte. `s` must not end inside a sequence.
-fn write_wtf8_body(out: &mut Vec<u8>, s: &[u8]) {
+fn write_wtf8_body<B: Buf + ?Sized>(out: &mut B, s: &[u8]) {
     let mut i = 0;
     while i < s.len() {
         let b = s[i];
@@ -457,11 +464,11 @@ fn pieces(s: &[u8]) -> impl Iterator<Item = &[u8]> {
 /// more than [`max_str_len`]`(PIECE)` bytes are reserved beyond what is
 /// written. On an error, part of a long string may have been written.
 #[inline]
-pub fn try_write_str<E>(
-    out: &mut Vec<u8>,
+pub fn try_write_str<E, B: Buf + ?Sized>(
+    out: &mut B,
     s: &[u8],
     ascii_only: bool,
-    mut room: impl FnMut(&mut Vec<u8>, usize) -> Result<(), E>,
+    mut room: impl FnMut(&mut B, usize) -> Result<(), E>,
 ) -> Result<(), E> {
     if s.len() <= PIECE {
         room(out, max_str_len(s.len()))?;
@@ -474,11 +481,11 @@ pub fn try_write_str<E>(
 /// [`write_units`] with room made like [`try_write_str`]; returns whether
 /// a lone surrogate was written raw.
 #[inline]
-pub fn try_write_units<T: Copy + Into<u32>, E>(
-    out: &mut Vec<u8>,
+pub fn try_write_units<T: Copy + Into<u32>, E, B: Buf + ?Sized>(
+    out: &mut B,
     units: &[T],
     ascii_only: bool,
-    mut room: impl FnMut(&mut Vec<u8>, usize) -> Result<(), E>,
+    mut room: impl FnMut(&mut B, usize) -> Result<(), E>,
 ) -> Result<bool, E> {
     if units.len() <= PIECE {
         room(out, max_units_len(units.len()))?;
@@ -497,11 +504,11 @@ pub fn try_write_units<T: Copy + Into<u32>, E>(
 }
 
 /// [`write_str_utf8`] with room made like [`try_write_str`].
-pub fn try_write_str_utf8<E>(
-    out: &mut Vec<u8>,
+pub fn try_write_str_utf8<E, B: Buf + ?Sized>(
+    out: &mut B,
     s: &[u8],
     ascii_only: bool,
-    mut room: impl FnMut(&mut Vec<u8>, usize) -> Result<(), E>,
+    mut room: impl FnMut(&mut B, usize) -> Result<(), E>,
 ) -> Result<(), E> {
     if ascii_only || core::str::from_utf8(s).is_ok() {
         return try_write_str(out, s, ascii_only, room);
@@ -516,11 +523,11 @@ pub fn try_write_str_utf8<E>(
 
 /// A long string as quotes around pieces, each written by `body` (at most
 /// six bytes per input byte) after making room for it.
-fn try_write_long<E>(
-    out: &mut Vec<u8>,
+fn try_write_long<E, B: Buf + ?Sized>(
+    out: &mut B,
     s: &[u8],
-    mut room: impl FnMut(&mut Vec<u8>, usize) -> Result<(), E>,
-    body: impl Fn(&mut Vec<u8>, &[u8]),
+    mut room: impl FnMut(&mut B, usize) -> Result<(), E>,
+    body: impl Fn(&mut B, &[u8]),
 ) -> Result<(), E> {
     room(out, 1)?;
     out.push(b'"');

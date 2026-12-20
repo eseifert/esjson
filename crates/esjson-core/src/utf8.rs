@@ -1,12 +1,14 @@
 //! Encoding fixed-width code units (Latin-1 `u8`, UCS-2 `u16`, UCS-4
 //! `u32`, the representations CPython uses inside `str` objects) as UTF-8.
 
+use crate::Buf;
+
 /// Appends the UTF-8 encoding of code units; lone surrogates are encoded
 /// as WTF-8. Returns true if a surrogate was encoded.
-pub fn encode<T: Copy + Into<u32>>(out: &mut Vec<u8>, units: &[T]) -> bool {
+pub fn encode<T: Copy + Into<u32>, B: Buf + ?Sized>(out: &mut B, units: &[T]) -> bool {
     let base = out.len();
     out.resize(base + units.len() * 4 + 4, 0);
-    let buf = &mut out[base..];
+    let buf = &mut out.as_mut_slice()[base..];
     let mut j = 0;
     let mut surrogates = false;
     for &u in units {

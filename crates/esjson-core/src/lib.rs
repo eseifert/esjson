@@ -15,6 +15,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod buf;
 pub mod dom;
 pub mod error;
 pub mod escape;
@@ -27,6 +28,7 @@ pub mod scan;
 pub mod utf8;
 pub mod writer;
 
+pub use buf::Buf;
 pub use dom::{Document, DomOptions, Kind, Node, NodeId, WriteError, WriteOptions};
 pub use error::{Error, ErrorCode, ParseError};
 pub use format::Layout;
