@@ -84,12 +84,88 @@ def _small():
             "active": True, "dims": {"w": 10, "h": 20.5}, "note": "a short string"}
 
 
+# Size classes (bytes): documents of the same kind at every size, in finer
+# steps for small documents, where per-call costs dominate.
+SIZE_CLASSES = [16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 65536, 262144, 1048576, 4194304]
+
+
+def size_name(n: int) -> str:
+    """Dataset name of a size class, e.g. ``size-512B.json``, ``size-4KiB.json``."""
+    for unit, scale in (("MiB", 1 << 20), ("KiB", 1 << 10)):
+        if n >= scale and n % scale == 0:
+            return f"size-{n // scale}{unit}.json"
+    return f"size-{n}B.json"
+
+
+def _sized_record(rng: random.Random, i: int) -> dict:
+    """An API-style record, short members first (so that the smallest
+    documents are a few of them)."""
+    words = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa"]
+    return {
+        "id": i,
+        "ok": rng.random() < 0.5,
+        "score": round(rng.uniform(-1000, 1000), rng.randint(0, 6)),
+        "name": " ".join(rng.choice(words) for _ in range(rng.randint(1, 3))),
+        "parent": None if rng.random() < 0.3 else rng.randint(0, i + 1),
+        "tags": [rng.choice(words) for _ in range(rng.randint(0, 4))],
+        "location": {"lat": round(rng.uniform(-90, 90), 6), "lon": round(rng.uniform(-180, 180), 6)},
+        "balance": rng.randint(-(10**9), 10**12),
+        "email": f"user{rng.randint(0, 10**6)}@example.com",
+        "uuid": "".join(rng.choice("0123456789abcdef") for _ in range(32)),
+    }
+
+
+def _sized(target: int):
+    """The largest document of its kind that is at most `target` bytes long
+    (stdlib defaults): below 1 KiB one object with the first members of
+    records, from 1 KiB on ``{"data": [record, ...]}``."""
+    rng = random.Random(3)
+    if target < 1024:
+        doc: dict = {}
+        i = 0
+        while True:
+            for k, v in _sized_record(rng, i).items():
+                key = k if i == 0 else f"{k}{i}"
+                if doc and len(json.dumps({**doc, key: v})) > target:
+                    return doc
+                doc[key] = v
+            i += 1
+    items: list = []
+    size = len(json.dumps({"data": []}))
+    while True:
+        rec = _sized_record(rng, len(items))
+        n = len(json.dumps(rec)) + (2 if items else 0)
+        if items and size + n > target:
+            return {"data": items}
+        items.append(rec)
+        size += n
+
+
 SYNTHETIC = {
     # name: (generator, serialization kwargs, sha256)
     "records.json": (_records, {}, "dce6f9096a0706cd11749868337f8024a00f792908889472710f6404242cfa42"),
     "unicode.json": (_unicode, {"ensure_ascii": False}, "c7b5b0cc30ba95f1b85dd5c78e53a08e6070ec943e1b69e250444e16f1c27dc5"),
     "small.json": (_small, {}, "dd5ab2faf7e4a91d8c4e363941156befd534c944c66cc552fbf7892713d53ab3"),
 }
+SIZE_DIGESTS = {
+    "size-16B.json": "185a8cbb8c375e09a7d8ee25fcc42ed29cdeec8fcd5a608f326418ce399e62fb",
+    "size-32B.json": "fcb23ed4c9bff562155fe997a4b0b689c7ebd881bee6c7526d7718a0908e5731",
+    "size-64B.json": "b5aa7288138333e8cfc90103710ba50ec07dcbd271f4535aa37d1dd108884660",
+    "size-128B.json": "bf0e2c4b7ec34f2c7e9fe294cf871ee9193613cbce3533645a5717f2a0341c06",
+    "size-256B.json": "b6a078ebe260cf22cde3449776c2a84e049a8cdb0061301df9068ca3bfeedc71",
+    "size-512B.json": "dac7c0980b6428e6145939a3705c139eb0dcfad26cd71e97bf0931df2dea6905",
+    "size-1KiB.json": "823486d4367d070cffc283ccc6d66edace5dd913e060016ce7fd5d303cf029c7",
+    "size-2KiB.json": "c2f6f12f110a2d61cc7307627f7f275207c77f48b6b1f7a08bf337cd35c46322",
+    "size-4KiB.json": "42d59aaf3a21ee02a4bb592f33be29362fe1c1e6099e0130682429ee4a251ad9",
+    "size-8KiB.json": "09d8aa9d1dea946d178110bdc96aae4109f81467a662c9ecfd93d2261a898ff9",
+    "size-16KiB.json": "f592ee3e9ba0d635dcbe6b3d88cabc7dcbea6c90737f5b685a08d41416949409",
+    "size-64KiB.json": "57afddd9934578b13844df2349200e8467957ba69aec3dd33fa4bef3dd7e6d63",
+    "size-256KiB.json": "3cfb291772b467eef469d6370e6ff9a0ce35b1a30a2c449228e77c4103ba7001",
+    "size-1MiB.json": "853ec85fafc21e2ef89d1f0aafb4a559356e6c0d56230b9fe7f49a1302989acd",
+    "size-4MiB.json": "2748ac1ff2a655884d87f15fd8e9317ae355b89eb843ff58ff75f446dc4e3a07",
+}
+# Not part of the default run (bench/run.py --datasets sizes).
+SIZES = {size_name(n): (lambda n=n: _sized(n), {}, SIZE_DIGESTS[size_name(n)]) for n in SIZE_CLASSES}
 
 ALL = list(REMOTE) + list(SYNTHETIC)
 
@@ -117,7 +193,7 @@ def ensure(verbose: bool = True, update_digests: bool = False) -> dict[str, str]
             with open(path, "wb") as f:
                 f.write(data)
         paths[name] = path
-    for name, (gen, kw, digest) in SYNTHETIC.items():
+    for name, (gen, kw, digest) in {**SYNTHETIC, **SIZES}.items():
         path = os.path.join(DATA, name)
         if not os.path.exists(path) or (digest and sha256(path) != digest):
             text = json.dumps(gen(), **kw)

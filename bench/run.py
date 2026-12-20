@@ -450,7 +450,7 @@ def markdown(results: list[dict], env: dict, versions: dict) -> str:
                 if r is None:
                     cells.append("–")
                     continue
-                if d == "small.json":
+                if r["bytes"] < 4096:
                     cell = f"{r['median_s'] * 1e9:.0f} ns"
                 else:
                     cell = f"{r['mb_s']:.0f}"
@@ -485,7 +485,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--libs", default=",".join(LIBS))
     ap.add_argument("--ops", default=",".join(OPS))
-    ap.add_argument("--datasets", default=",".join(datasets.ALL))
+    ap.add_argument("--datasets", default=",".join(datasets.ALL),
+                    help="comma-separated; \"sizes\" for the document size classes (16 B to 4 MiB)")
     ap.add_argument("--samples", type=int, default=5, help="samples per worker process")
     ap.add_argument("--processes", type=int, default=3, help="worker processes per case")
     ap.add_argument("--min-time", type=float, default=0.1, help="seconds per sample")
@@ -503,7 +504,8 @@ def main() -> int:
     datasets.ensure()
     libs = [x for x in args.libs.split(",") if x]
     ops = [x for x in args.ops.split(",") if x]
-    dsets = [x for x in args.datasets.split(",") if x]
+    # "sizes": the size classes of datasets.SIZE_CLASSES.
+    dsets = [d for x in args.datasets.split(",") if x for d in (list(datasets.SIZES) if x == "sizes" else [x])]
     env = environment()
     env["inputs"] = "warm (repeated calls on the same objects)" if args.warm else "fresh (every call on new objects)"
     versions = {lib: lib_version(lib) for lib in libs}

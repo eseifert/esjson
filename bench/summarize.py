@@ -4,6 +4,7 @@
     python bench/summarize.py bench/results/<run>.json [--libs json,esjson,orjson]
     python bench/summarize.py --overview bench/results/<run1>.json bench/results/<run2>.json
     python bench/summarize.py --summary bench/results/<run1>.json bench/results/<run2>.json
+    python bench/summarize.py --sizes bench/results/<run>.json
 
 Prints, per operation, throughput with the speed-up over the stdlib (``×``)
 and, separately, the peak memory per call. Rows are sorted by library name;
@@ -13,6 +14,9 @@ docs/benchmarks.md are generated with this script. ``--overview`` prints one
 table for several runs (machines): esjson's speed-up over the stdlib and its
 rank among all tools, per operation and dataset; ``--summary`` only the range
 of esjson's speed-up over all datasets, per operation and machine.
+``--sizes`` prints, for a run over the document size classes (``bench/run.py
+--datasets sizes``), the time per call of every tool per size class and
+operation, and esjson's rank.
 """
 
 from __future__ import annotations
@@ -41,7 +45,11 @@ def main() -> None:
     ap.add_argument("--ranks", action="store_true", help="print esjson's rank among all tools per case")
     ap.add_argument("--overview", action="store_true", help="speed-up and rank of esjson for several runs")
     ap.add_argument("--summary", action="store_true", help="range of esjson's speed-up for several runs")
+    ap.add_argument("--sizes", action="store_true", help="time per call by document size class")
     args = ap.parse_args()
+    if args.sizes:
+        print_sizes(args.results[0], [x for x in args.libs.split(",") if x], args.ops.split(","))
+        return
     if args.overview:
         print_overview(args.results)
         return
@@ -191,6 +199,66 @@ def print_summary(paths):
                     ups.append(base["median_s"] / r["median_s"])
             cells.append(f"{min(ups):.1f}–{max(ups):.1f}×" if ups else "–")
         print(f"| {label} | " + " | ".join(cells) + " |")
+
+
+def duration(seconds):
+    """A time per call with three significant digits, e.g. `412 ns`, `3.81 µs`, `12.4 ms`."""
+    for unit, scale in (("s", 1.0), ("ms", 1e-3), ("µs", 1e-6), ("ns", 1e-9)):
+        if seconds >= scale or unit == "ns":
+            v = seconds / scale
+            return f"{v:.3g} {unit}" if v < 1000 else f"{v:,.0f} {unit}"
+    return "?"
+
+
+def print_sizes(path, wanted, ops):
+    """Time per call of every tool, one column per document size class (the
+    actual size in the header), one table per operation; the fastest value
+    of each column (results identical to the stdlib's) in bold. Below each
+    table, esjson's rank (bytes: the ensure_ascii=False variant, the output
+    convention of the other tools) and its speed-up over `json`."""
+    data = json.load(open(path))
+    rows = [r for r in data["results"] if "median_s" in r]
+    dsets = sorted({r["dataset"] for r in rows if r["dataset"].startswith("size-")},
+                   key=lambda d: next(r["bytes"] for r in rows if r["dataset"] == d))
+    size = {d: next(r["bytes"] for r in rows if r["dataset"] == d) for d in dsets}
+
+    def get(lib, op, ds):
+        return next((r for r in rows if r["lib"] == lib and r["op"] == op and r["dataset"] == ds), None)
+
+    def head(d):
+        n = size[d]
+        return f"{n} B" if n < 1024 else f"{n / 1024:.0f} KiB" if n < 1 << 20 else f"{n / (1 << 20):.0f} MiB"
+
+    for op in ops:
+        libs = [lib for lib in (wanted or dict.fromkeys(r["lib"] for r in rows)) if any(get(lib, op, d) for d in dsets)]
+        if not libs:
+            continue
+        libs.sort(key=str.lower)
+        print(f"\n**{OPS[op]}** — time per call by document size\n")
+        print("| library | " + " | ".join(head(d) for d in dsets) + " |")
+        print("|---|" + "---:|" * len(dsets))
+        fastest = {d: best([get(lib, op, d) for lib in libs], "median_s") for d in dsets}
+        for lib in libs:
+            cells = []
+            for d in dsets:
+                r = get(lib, op, d)
+                if r is None:
+                    cells.append("–")
+                    continue
+                cell = bold(duration(r["median_s"]), r["median_s"] == fastest[d])
+                cells.append(cell + (" ⚠" if r.get("note") else ""))
+            print(f"| {name(lib)} | " + " | ".join(cells) + " |")
+        var = "esjson-utf8" if op == "dumps_bytes" and any(get("esjson-utf8", op, d) for d in dsets) else "esjson"
+        cells = []
+        for d in dsets:
+            rk, r = rank(rows, op, d, var), get(var, op, d)
+            base = get("json", op, d) or get("json", "dumps_str", d)
+            if rk is None or r is None or base is None:
+                cells.append("–")
+                continue
+            cell = f"{rk[0]}/{rk[1]} · {base['median_s'] / r['median_s']:.1f}×"
+            cells.append(f"**{cell}**" if rk[0] <= 3 else cell)
+        print(f"| {name(var)}: rank · vs `json` | " + " | ".join(cells) + " |")
 
 
 def print_ranks(rows, ops):

@@ -38,6 +38,8 @@ By default, each timed call works on input that no library has touched before: `
 | `unicode.json` | 1.3 MB | synthetic long non-ASCII strings (accents, CJK, emoji) and escapes |
 | `small.json` | 159 B | one small object: per-call overhead (reported in ns) |
 
+For speed by document size, `bench/datasets.py` also generates **size classes** (`size-16B.json` … `size-4MiB.json`): documents of one kind at 15 sizes, in steps of 2× up to 16 KiB and 4× above, so that small documents, where per-call costs dominate, are covered finely. Each is the largest document of its kind that fits its class (stdlib formatting): below 1 KiB one object with the first members of API-style records (ints, a bool, floats, short strings, `null`, a list, a nested object, a long integer, an e-mail address, a hex id), from 1 KiB on `{"data": [record, ...]}`. The actual sizes are 9, 21, 37, 105, 216, 472 and 784 bytes, then within 6% of the class. They are not part of the default run: `bench/run.py --datasets sizes`, tables with `bench/summarize.py --sizes` (see [By document size](#by-document-size)).
+
 ## Reproducing
 
 ```sh
@@ -47,6 +49,7 @@ uv pip install -p .venv-bench --require-hashes -r bench/requirements.txt
 .venv-bench/bin/python bench/datasets.py               # fetch + verify inputs
 .venv-bench/bin/python bench/run.py --cpu 2            # all cases, pinned to CPU 2
 .venv-bench/bin/python bench/compat_matrix.py          # drop-in compatibility table
+.venv-bench/bin/python bench/run.py --cpu 2 --datasets sizes   # by document size (16 B to 4 MiB)
 ```
 
 Useful options: `--libs esjson,orjson`, `--ops loads_str,dumps_str`, `--datasets canada.json`, `--processes 5 --samples 9 --min-time 0.5` for more precision.
