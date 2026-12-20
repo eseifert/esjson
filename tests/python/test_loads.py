@@ -36,6 +36,26 @@ INVALID = [
 ]
 
 
+# Number literals followed by at least eight more bytes (the parser reads the
+# digits of short integers eight bytes at a time), with every kind of
+# character after them.
+NUMBERS = [
+    "0", "-0", "7", "-7", "10", "1234567", "-1234567", "12345678", "-12345678", "123456789", "00", "01",
+    "-01", "007", "1.5", "-1.5", "12345.6789", "1e5", "1E5", "-1e-5", "1.", "1e", "1E", "1e+", "-",
+    "--1", "-a", "0x10", "1234567.", "1234567e1", "1234567E1", "9" * 19, "9" * 20, "-" + "9" * 19,
+]
+TERMINATORS = ["", " ", ",", "]", "}", "\n", "\t", "\r", "x", ".", "e", "E", "+", "-", "\x00", "\x01", "\x0e", "\x7f", "é"]
+
+
+@pytest.mark.parametrize("lit", NUMBERS)
+def test_numbers_before_more_input(lit, check_loads):
+    for t in TERMINATORS:
+        for doc in (f"[{lit}{t}        ]", f"[{lit}{t}, 0, 0, 0, 0]", f'{{"k": {lit}{t}        }}', f"{lit}{t}        "):
+            check_loads(doc)
+            check_loads(doc.encode())
+            check_loads(doc + "\u20ac")  # a str in UCS-2
+
+
 @pytest.mark.parametrize("s", VALID)
 def test_valid_str(s, check_loads):
     assert check_loads(s)[0] == "ok"
