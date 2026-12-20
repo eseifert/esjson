@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Generate crates/esjson-core/src/pow10.rs: the 128-bit powers of ten that
-the Schubfach float formatter (`number::shortest_decimal`) needs.
+the float formatter (`number::shortest_decimal`, Żmij) and its test reference
+(Schubfach) need.
 
 Entry ``e`` is ``g = floor(10^e / 2^r) + 1`` with ``r = floor(log2(10^e)) -
 127``, so ``2^127 <= g < 2^128`` and ``g`` exceeds ``10^e / 2^r`` by at most
-one unit (R. Giulietti, "The Schubfach way to render doubles", 2020).
+one unit (R. Giulietti, "The Schubfach way to render doubles", 2020); Żmij
+uses ``g - 1``, the power rounded down.
 
 The script also checks, with exact integer arithmetic over every exponent of
 a finite double, the integer approximations of logarithms that the Rust code
@@ -71,6 +73,37 @@ def needed_exponents():
     return min(es), max(es), min(hs), max(hs)
 
 
+def zmij_dec_exp(q, regular):
+    """Żmij's compute_dec_exp: floor(log10(2^q)), or floor(log10(3/4 * 2^q))."""
+    return (q * 315653 - (0 if regular else 131072)) >> 20
+
+
+def zmij_exp_shift(q, d):
+    """Żmij's compute_exp_shift(q, d) = q + floor(log2(10^-d)) + 1."""
+    return q + ((-d * 217707) >> 16) + 1
+
+
+def check_zmij():
+    """The integer approximations of `number::shortest_decimal`, exactly, for
+    every exponent of a finite double; returns the exponents of the powers
+    of ten it reads."""
+    es = set()
+    for q in range(Q_MIN, Q_MAX + 1):
+        num, den = (2**q, 1) if q >= 0 else (1, 2**-q)
+        for regular in (True, False):
+            d = zmij_dec_exp(q, regular)
+            assert d == exact_floor_log10(num * (1 if regular else 3), den * (1 if regular else 4)), (q, regular)
+            assert (-(d + 1) * 217707) >> 16 == exact_floor_log2_pow10(-(d + 1)), q
+            shift = zmij_exp_shift(q, d + 1)
+            if regular:
+                # c << (shift + 9) fits 64 bits (c < 2^53), and 10 - shift - 9 >= 0.
+                assert 0 <= shift + 9 <= 10, (q, shift)
+            else:
+                assert -2 <= shift <= 1, (q, shift)
+            es.add(-d - 1)
+    return min(es), max(es)
+
+
 def g(e):
     r = exact_floor_log2_pow10(e) - 127
     if e >= 0:
@@ -90,6 +123,8 @@ def g(e):
 def main():
     check_approximations()
     e_min, e_max, h_min, h_max = needed_exponents()
+    z_min, z_max = check_zmij()
+    e_min, e_max = min(e_min, z_min), max(e_max, z_max)
     # cb << h must not overflow: cb < 2^55.
     assert 0 <= h_min and h_max <= 8, (h_min, h_max)
     out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "crates", "esjson-core", "src", "pow10.rs")

@@ -5,7 +5,7 @@ The memory-safe core of [esjson](https://github.com/eseifert/esjson), a drop-in 
 * `#![forbid(unsafe_code)]`: there is no `unsafe` anywhere in this crate.
 * No runtime dependencies.
 * Iterative parsing with an explicit nesting limit, so hostile input cannot exhaust the stack.
-* Grammar, error codes and error positions compatible with CPython's `json` module; floats are parsed with Eisel–Lemire and formatted exactly like Python's `repr` (Schubfach).
+* Grammar, error codes and error positions compatible with CPython's `json` module; floats are parsed with Eisel–Lemire and formatted exactly like Python's `repr` (Żmij, a Schubfach variant).
 
 ```rust
 use esjson_core::{Document, DomOptions, Layout, Node, WriteOptions};

@@ -13,7 +13,7 @@ flowchart TB
     end
     subgraph gCore ["esjson-core (crates/esjson-core, Rust, forbid unsafe_code)"]
         nParse["<b>parse.rs</b><br/>iterative parser, generic<br/>over Sink and code unit"]
-        nNumber["<b>number.rs</b><br/>Eisel–Lemire parsing,<br/>Schubfach formatting"]
+        nNumber["<b>number.rs</b><br/>Eisel–Lemire parsing,<br/>Żmij formatting"]
         nEscape["<b>escape.rs</b>, <b>utf8.rs</b><br/>stdlib-identical escaping"]
         nScan["<b>scan.rs</b><br/>SWAR scanners"]
         nDom["<b>dom.rs</b>, <b>writer.rs</b><br/>arena DOM, streaming writer"]
@@ -72,7 +72,7 @@ Output buffer (`src/python/out.rs`): the encoder starts in the thread's recycled
 
 Scalars in a row are written in tight loops for single-line output (`dumps`/`dumpb`): the items of an exact list with at least four items from its start until the first item of another kind, and dict members with a short ASCII key and such a value. `None`, `True`, `False`, exact ints read in place, finite exact floats and short ASCII strings are formatted into a zeroed window of the output buffer's spare capacity at a position kept in a local variable, and the buffer's length is set when the run ends: updating the `Vec`'s length for every write costs a store and a load through memory per write, and these chain from item to item. Other scalars that run no Python code (big ints, other strings) take the general steps within the run; anything else ends it. The windows are reserved and zeroed before they are written, and the length only ever covers written bytes.
 
-Strings are escaped by `esjson_core::escape` (word-at-a-time scanning; long runs of escapes such as CJK text under `ensure_ascii=True` are handled in a tight loop). Floats use Schubfach (R. Giulietti's algorithm, also behind Java's `Double.toString`): it yields the shortest digits that round-trip, closest to the exact value — the same digits as CPython's `repr` — as an integer and an exponent, which are written in `repr`'s layout directly. Tests and the float fuzz target compare it with Ryu.
+Strings are escaped by `esjson_core::escape` (word-at-a-time scanning; long runs of escapes such as CJK text under `ensure_ascii=True` are handled in a tight loop). Floats use Żmij (V. Zverovich, 2025; a variant of R. Giulietti's Schubfach, ported from its reference implementation, MIT license): it yields the shortest digits that round-trip, closest to the exact value — the same digits as CPython's `repr` — as an integer and an exponent, with one 64×128-bit product (Schubfach needs three) that gives the shorter candidate and, from its fraction, the rounded extra digit. For a normal non-integer double the digits are then always 16 or 17 (with zeros at the end); fixed notation is written from registers: the first digit, and the other 16 as one 128-bit word into which the decimal point is inserted with a mask and a shift. Tests compare the digits with Ryu and with Schubfach (the previous implementation, kept as a test reference: equal on ten billion random doubles), and the float fuzz target with the standard library.
 
 ## Fast paths: verified object layouts
 

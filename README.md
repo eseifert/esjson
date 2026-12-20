@@ -163,3 +163,5 @@ python bench/run.py                            # benchmarks (see docs/benchmarks
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option. Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in esjson shall be dual licensed as above, without any additional terms or conditions.
+
+The float formatter in `crates/esjson-core/src/number.rs` is a port of the double-to-decimal conversion of [Żmij](https://github.com/vitaut/zmij), Copyright (c) 2025 - present, Victor Zverovich, used under the MIT license (the notice is in that file).
