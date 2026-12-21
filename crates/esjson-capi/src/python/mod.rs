@@ -163,12 +163,45 @@ pub unsafe fn ascii_str(a: &Api, s: &[u8]) -> PyResult<PyRef> {
         // already wrote the terminating NUL); the bytes are ASCII (caller).
         unsafe {
             let o = PyRef::owned(new(s.len() as Ssize, 127))?;
-            core::ptr::copy_nonoverlapping(s.as_ptr(), fast::ascii_str_data_mut(&a.layout, o.as_ptr()), s.len());
+            copy_bytes(s.as_ptr(), fast::ascii_str_data_mut(&a.layout, o.as_ptr()), s.len());
             return Ok(o);
         }
     }
     // SAFETY: pointer/length describe a live slice; GIL held.
     PyRef::owned(unsafe { (a.unicode_from_string_and_size)(s.as_ptr().cast(), s.len() as Ssize) })
+}
+
+/// `copy_nonoverlapping(src, dst, n)` that copies strings of 2 to 32 bytes
+/// (most keys and values) with two overlapping fixed-size copies instead of
+/// a call to `memcpy`.
+///
+/// # Safety
+/// As `copy_nonoverlapping`: `n` readable bytes at `src`, `n` writable bytes
+/// at `dst`, not overlapping.
+#[inline(always)]
+unsafe fn copy_bytes(src: *const u8, dst: *mut u8, n: usize) {
+    // SAFETY: every copy below reads and writes within the first `n` bytes
+    // (the two halves overlap when `n` is not the size of both together).
+    unsafe {
+        let copy2 = |at: usize, len: usize| {
+            let (a, b) = (src.add(at), dst.add(at));
+            match len {
+                16 => b.cast::<[u8; 16]>().write_unaligned(a.cast::<[u8; 16]>().read_unaligned()),
+                8 => b.cast::<[u8; 8]>().write_unaligned(a.cast::<[u8; 8]>().read_unaligned()),
+                4 => b.cast::<[u8; 4]>().write_unaligned(a.cast::<[u8; 4]>().read_unaligned()),
+                _ => b.cast::<[u8; 2]>().write_unaligned(a.cast::<[u8; 2]>().read_unaligned()),
+            }
+        };
+        let w = match n {
+            16..=32 => 16,
+            8..=15 => 8,
+            4..=7 => 4,
+            2..=3 => 2,
+            _ => return core::ptr::copy_nonoverlapping(src, dst, n),
+        };
+        copy2(0, w);
+        copy2(n - w, w);
+    }
 }
 
 /// Raises the private `_Signal(code, pos, alt_pos)` exception that the
