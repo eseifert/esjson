@@ -309,9 +309,10 @@ fn write_units_body<T: Copy + Into<u32>, B: Buf + ?Sized>(out: &mut B, units: &[
     if ascii_only {
         // Output is mostly escapes for non-ASCII text. Escape 16 units at a
         // time into a local buffer (12 bytes per unit at most: a surrogate
-        // pair) and append each chunk at once.
+        // pair; two more for the stores of `put_u_escape`) and append each
+        // chunk at once.
         out.reserve(units.len());
-        let mut chunk = [0u8; 16 * 12];
+        let mut chunk = [0u8; 16 * 12 + 2];
         for part in units.chunks(16) {
             let mut j = 0;
             for &u in part {
@@ -365,16 +366,24 @@ pub fn encode_units<T: Copy + Into<u32>, B: Buf + ?Sized>(out: &mut B, units: &[
     crate::utf8::encode(out, units)
 }
 
+/// The two hex digits of every byte value.
+const HEX_PAIRS: [[u8; 2]; 256] = {
+    let mut t = [[0; 2]; 256];
+    let mut i = 0;
+    while i < 256 {
+        t[i] = [HEX[i >> 4], HEX[i & 15]];
+        i += 1;
+    }
+    t
+};
+
+/// Writes `\uXXXX` for the code unit `cu` at `buf[j..]` with one 8-byte
+/// store (two table lookups): needs two bytes of room after the escape.
 #[inline(always)]
 fn put_u_escape(buf: &mut [u8], j: usize, cu: u32) -> usize {
-    buf[j..j + 6].copy_from_slice(&[
-        b'\\',
-        b'u',
-        HEX[((cu >> 12) & 0xF) as usize],
-        HEX[((cu >> 8) & 0xF) as usize],
-        HEX[((cu >> 4) & 0xF) as usize],
-        HEX[(cu & 0xF) as usize],
-    ]);
+    let [h1, h2] = HEX_PAIRS[((cu >> 8) & 0xFF) as usize];
+    let [l1, l2] = HEX_PAIRS[(cu & 0xFF) as usize];
+    buf[j..j + 8].copy_from_slice(&[b'\\', b'u', h1, h2, l1, l2, 0, 0]);
     6
 }
 
