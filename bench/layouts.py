@@ -174,15 +174,18 @@ def measure(args) -> int:
         for seed in seeds:
             for v in versions:
                 lib = os.path.join(os.path.abspath(args.dir), f"{v}-{seed}.so")
-                cmd = pin + [sys.executable, os.path.abspath(__file__), "loop", lib, op, ds, str(n)]
                 pkg = os.path.join(os.path.abspath(args.dir), f"{v}-python")
-                if os.path.isdir(pkg):  # else (older directories) this checkout's package
-                    cmd += ["--python-dir", pkg]
-                c = perf_counts(cmd, args.repeat)
-                # Subtract nothing: interpreter start-up is the same for all
-                # versions and small against n calls.
-                per[v]["cycles"].append(c["cycles"] / n)
-                per[v]["instructions"].append(c["instructions"] / n)
+                # (Older directories have no package: this checkout's.)
+                extra = ["--python-dir", pkg] if os.path.isdir(pkg) else []
+
+                cmd = pin + [sys.executable, os.path.abspath(__file__), "loop", lib, op, ds]
+                c = perf_counts([*cmd, str(n), *extra], args.repeat)
+                # The same process without the calls (interpreter start-up,
+                # imports, reading and checking the input), subtracted: it
+                # was up to 40% of the counts per call (citm_catalog).
+                c0 = perf_counts([*cmd, "0", *extra], args.repeat)
+                per[v]["cycles"].append((c["cycles"] - c0["cycles"]) / n)
+                per[v]["instructions"].append((c["instructions"] - c0["instructions"]) / n)
         results.append({"op": op, "dataset": ds, "calls": n, "versions": per})
         print_case(op, ds, versions, per)
     out = os.path.join(args.dir, f"measure-{platform.node()}.json")
