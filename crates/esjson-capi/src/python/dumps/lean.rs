@@ -60,6 +60,14 @@ const _: () = assert!(2 + number::MAX_NUMBER_LEN <= LIST_W);
 const DICT_W: usize = 96;
 const _: () = assert!(escape::MAX_SHORT_KEY_LEN + number::MAX_NUMBER_LEN <= DICT_W);
 
+/// What [`Encoder::lean_other_key`] did.
+enum OtherKey {
+    /// Wrote the key; the value follows at this position.
+    Written(usize),
+    /// Wrote the member (or skipped it: false) up to this position.
+    Member(usize, bool),
+}
+
 impl<'a> Encoder<'a> {
     /// Whether this call can use the lean encoder (see the module docs).
     pub(super) fn lean_ok(a: &Api, flags: u32, fp: Obj, short_seps: bool) -> bool {
@@ -443,17 +451,21 @@ impl<'a> Encoder<'a> {
             } else {
                 None
             };
-            let Some(klen) = short else {
-                // Other keys: the whole member takes the general steps.
-                let (p, written) = self.lean_general_member(d, k, v, first, pos)?;
-                pos = p;
-                first &= !written;
-                continue;
+            pos = match short {
+                Some(klen) => pos.wrapping_add(klen),
+                None => match self.lean_other_key(d, k, v, first, pos)? {
+                    OtherKey::Written(p) => p,
+                    OtherKey::Member(p, written) => {
+                        pos = p;
+                        first &= !written;
+                        continue;
+                    }
+                },
             };
             first = false;
-            pos = pos.wrapping_add(klen);
             const V: usize = number::MAX_NUMBER_LEN;
-            // SAFETY: `klen + V <= DICT_W` bytes of room at `pos - klen`.
+            // SAFETY: at least `V` bytes of room at `pos`: `klen + V <=
+            // DICT_W` after a short key, `ITEM_ROOM` after a long one.
             let vw: &mut [u8; V] = unsafe { self.lean_window(pos) };
             if let Some(vlen) = scalar_window(a, ascii, v, vw) {
                 pos = pos.wrapping_add(vlen);
@@ -478,7 +490,34 @@ impl<'a> Encoder<'a> {
         Ok(pos.wrapping_add(1))
     }
 
-    /// A member whose key is not a short ASCII `str` without escapes,
+    /// A key that `format_short_key` declined. `str` keys (long, not ASCII,
+    /// or with escapes; no Python code runs) are written here with the
+    /// separators around them like `key`, and the value is left to the
+    /// caller, with `ITEM_ROOM` bytes of room; other keys take the general
+    /// steps for the whole member.
+    #[cold]
+    #[inline(never)]
+    fn lean_other_key(&mut self, d: Obj, k: Obj, v: Obj, first: bool, pos: usize) -> PyResult<OtherKey> {
+        let a = self.a;
+        // SAFETY: live object; exact str, alive for this call.
+        let view = if unsafe { type_of(a, k) } == a.str_type { unsafe { fast::str_view(&a.layout, k) } } else { None };
+        let Some(view) = view else {
+            let (p, written) = self.lean_general_member(d, k, v, first, pos)?;
+            return Ok(OtherKey::Member(p, written));
+        };
+        // SAFETY: all bytes up to `pos` are written.
+        unsafe { self.out.set_len(pos) };
+        if !first {
+            // Within the member's room (`DICT_W`).
+            self.separator()?;
+        }
+        self.write_str_view(view)?;
+        self.room(ITEM_ROOM)?;
+        self.key_separator()?;
+        Ok(OtherKey::Written(self.out.len()))
+    }
+
+    /// A member whose key is not a `str` with a compact representation,
     /// written by the general steps (`key`, which skips it with `skipkeys`,
     /// and `member`); returns the new position and whether it was written.
     #[cold]

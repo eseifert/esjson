@@ -416,7 +416,7 @@ def test_nested_errors_and_keys(check_dumps):
         pass
 
     leaves = [float("nan"), Unknown(), 2**70, "\u00e9t\u00e9", "esc\"ape\n", "x" * 100, (1, 2), [], {}, ""]
-    keys = ["a", "k" * 40, "\u00e9", "q\"", 1, 2.5, None, True, (1,), ""]
+    keys = ["a", "k" * 40, "\u00e9", "q\"", "\ud800x", "\u20ac" * 20, "\U0001f600", 1, 2.5, None, True, (1,), ""]
     for leaf in leaves:
         for key in keys:
             doc = {"top": [0, {"mid": {key: leaf, "after": [1]}}]}
