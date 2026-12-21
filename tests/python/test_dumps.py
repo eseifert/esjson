@@ -346,6 +346,91 @@ def test_dict_tables(check_dumps):
         check_dumps([d, d], check_circular=False)
 
 
+def test_nested_containers_lose_their_owners():
+    # Nested exact containers are encoded from borrowed references until
+    # Python code may run (see dumps/lean.rs); default() then drops every
+    # ancestor and the keys that lead to them, and allocates objects that
+    # may reuse their memory. The encoding goes on like the stdlib's.
+    def run(dumps):
+        def make():
+            leaf = [1, object(), "after", {"x": [2, 3]}]
+            return {"".join(["k", str(i)]): {"".join(["m", str(i)]): [i, leaf if i == 3 else None, {"z": i}]}
+                    for i in range(6)}
+
+        root = make()
+
+        def evil(o):
+            for d in list(root.values()):
+                for lst in d.values():
+                    lst.clear()
+                d.clear()
+            root.clear()
+            junk = [[object()] for _ in range(1000)]
+            return ["replaced", len(junk)]
+
+        return outcome(dumps, root, default=evil)
+
+    expected = run(json.dumps)
+    assert expected[0] == "ok"
+    assert run(esjson.dumps) == expected
+    assert run(esjson.dumpb) == ("ok", expected[1].encode())
+
+    def run_error(dumps):
+        # The same, but default() raises: the notes name keys and indexes of
+        # containers that are no longer referenced by anyone else.
+        root = {"".join(["outer", str(i)]): [{"".join(["inner", str(i)]): [object()]}] for i in range(3)}
+
+        def evil(o):
+            for v in list(root.values()):
+                v[0].clear()
+                v.clear()
+            root.clear()
+            raise ValueError("boom")
+
+        return outcome(dumps, root, default=evil)
+
+    assert run_error(esjson.dumps) == run_error(json.dumps)
+
+
+def test_nested_errors_and_keys(check_dumps):
+    # Errors at every depth of nested dicts and lists (notes with keys and
+    # indexes), keys that take the general path (not str, long, escapes,
+    # non-ASCII, skipped), and documents deeper than the lean levels.
+    class Unknown:
+        pass
+
+    leaves = [float("nan"), Unknown(), 2**70, "\u00e9t\u00e9", "esc\"ape\n", "x" * 100, (1, 2), [], {}, ""]
+    keys = ["a", "k" * 40, "\u00e9", "q\"", 1, 2.5, None, True, (1,), ""]
+    for leaf in leaves:
+        for key in keys:
+            doc = {"top": [0, {"mid": {key: leaf, "after": [1]}}]}
+            for kw in ({}, {"allow_nan": False}, {"skipkeys": True}, {"ensure_ascii": False},
+                       {"separators": (",", ":")}, {"check_circular": False}):
+                check_dumps(doc, **kw)
+                check_dumps([doc], **kw)
+    # Skipped first keys keep the next member first.
+    check_dumps([{(1,): 1, "b": 2}, {(1,): 1}, {"a": {(1,): [1], "b": [2]}}], skipkeys=True)
+    for depth in (30, 31, 32, 33, 40, 100):
+        doc = leaf = []
+        for i in range(depth):
+            leaf.append({"d": [i]} if i % 2 else [i])
+            leaf = leaf[-1]["d"] if i % 2 else leaf[-1]
+        leaf.append(Unknown())
+        check_dumps(doc)
+        check_dumps(doc, default=lambda o: {"x": [1, 2]})
+        check_dumps(doc, default=lambda o: o, check_circular=False)
+    # Cycles through lean and general containers, found at every depth.
+    a = [1, {"b": [2]}]
+    a[1]["b"].append(a)
+    check_dumps(a)
+    check_dumps({"x": a})
+    t = {"t": None}
+    t["t"] = (1, [t])
+    check_dumps(t)
+    n = Unknown()
+    check_dumps([[[n]]], default=lambda o: [[o]])
+
+
 def test_dict_resized_during_dumps():
     # default() resizes the dict being encoded (a new keys object) or makes a
     # split table combined: the result matches the stdlib, which iterates

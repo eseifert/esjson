@@ -1,0 +1,433 @@
+//! The lean encoder: `dumps`/`dumpb` in the common configuration (output to
+//! a buffer on one line, separators of one or two bytes, no `sort_keys`, a
+//! GIL build, verified layouts, a stdlib that iterates exact dicts with
+//! `PyDict_Next`), over exact lists and dicts and the scalars that
+//! [`scalar_window`] takes.
+//!
+//! It writes at an output position kept in a local variable (the `Out`'s
+//! length is only set around the general steps) and costs per container
+//! little more than its brackets: empty lists and dicts are written like
+//! scalars, and nested containers are encoded from *borrowed* references.
+//!
+//! Borrowing a container is sound only while no Python code can run, and
+//! nothing the lean encoder does itself runs Python code. Every other step
+//! (an item the general encoder handles, an error, a note, and also an
+//! allocation that may fail: creating its `MemoryError` may run the garbage
+//! collector) first calls [`Encoder::own_ancestors`], which makes the lean containers being
+//! encoded, and the keys that lead to them, owned references; each is
+//! released when its container or member is done. A release that frees an
+//! object can run Python code (finalizers), but only for an owned
+//! container, whose ancestors are then owned too (`own_ancestors` owns all
+//! of them at once, and they are still being encoded). Keys kept this way
+//! are exact `str`, whose release runs no Python code.
+//!
+//! After a general step, a container may have changed: list sizes and item
+//! arrays are read again for every item, and dicts are iterated with
+//! `PyDict_Next`, which reads the current table, as in the general path.
+//!
+//! The lean containers are the first `lean_n` entries of `markers` (also
+//! without `check_circular`, which only adds the check), so the general
+//! encoder, entered from a lean container, sees them as ancestors. Only
+//! those are owned by `own_ancestors`: after an error, `markers` may still
+//! hold entries of the general encoder (it does not pop them on errors),
+//! such as `default()` results that are already freed. Lean levels end
+//! at `LEAN_DEPTH` (below `SHALLOW_DEPTH`, so they never need
+//! `Py_EnterRecursiveCall`, and below `MARKER_SCAN`): deeper containers
+//! take the general path.
+
+use super::*;
+
+/// Containers at this depth or deeper are encoded by the general path.
+const LEAN_DEPTH: usize = if SHALLOW_DEPTH < MARKER_SCAN { SHALLOW_DEPTH } else { MARKER_SCAN };
+const _: () = assert!(LEAN_DEPTH <= u32::BITS as usize);
+
+/// Room checked before each list item: a separator, a scalar's window.
+const LIST_W: usize = 48;
+const _: () = assert!(2 + number::MAX_NUMBER_LEN <= LIST_W);
+/// Room checked before each dict member: a key's window, a scalar's window.
+const DICT_W: usize = 96;
+const _: () = assert!(escape::MAX_SHORT_KEY_LEN + number::MAX_NUMBER_LEN <= DICT_W);
+
+impl<'a> Encoder<'a> {
+    /// Whether this call can use the lean encoder (see the module docs).
+    pub(super) fn lean_ok(a: &Api, flags: u32, fp: Obj, short_seps: bool) -> bool {
+        let l = &a.layout;
+        fp.is_null()
+            && short_seps
+            && flags & D_SORT_KEYS == 0
+            && a.flags & (FLAG_FREE_THREADED | FLAG_DICT_ITEMS_SNAPSHOT) == 0
+            && l.has(LAYOUT_LIST)
+            && l.has(LAYOUT_INT)
+            && l.has(LAYOUT_FLOAT)
+            && l.has(LAYOUT_STR)
+            && l.has(LAYOUT_STR_KINDS)
+    }
+
+    /// Encodes the document `o` (owned by the caller) with the lean encoder,
+    /// with at least `ITEM_ROOM` bytes of room.
+    pub(super) fn lean_value(&mut self, o: Obj) -> PyResult<()> {
+        let a = self.a;
+        // SAFETY: live object.
+        let t = unsafe { type_of(a, o) };
+        let pos = self.out.len();
+        let end = if t == a.list_type {
+            // SAFETY: exact list on a GIL build, verified layout.
+            if unsafe { fast::list_len(&a.layout, o) } == 0 {
+                return self.value(o);
+            }
+            self.lean_list(o, pos)?
+        } else if t == a.dict_type {
+            self.lean_dict(o, pos)?
+        } else {
+            return self.value(o);
+        };
+        // SAFETY: the lean writers return a position up to which all bytes
+        // are written, within the capacity.
+        unsafe { self.out.set_len(end) };
+        Ok(())
+    }
+
+    /// Makes room for `n` bytes at `pos`.
+    #[inline(always)]
+    fn lean_room(&mut self, pos: usize, n: usize) -> PyResult<()> {
+        if self.out.capacity() - pos < n { self.lean_grow(pos, n) } else { Ok(()) }
+    }
+
+    /// Grows the buffer for `n` bytes at `pos`, which becomes the length.
+    /// A failure raises `MemoryError`, whose creation may run the garbage
+    /// collector: the ancestors are owned first.
+    #[cold]
+    #[inline(never)]
+    fn lean_grow(&mut self, pos: usize, n: usize) -> PyResult<()> {
+        self.own_ancestors();
+        // SAFETY: all bytes up to `pos` are written (callers' invariant).
+        unsafe { self.out.set_len(pos) };
+        self.grow(n)
+    }
+
+    /// A zeroed window of `N` bytes of spare capacity at `pos`.
+    ///
+    /// # Safety
+    /// There are at least `N` bytes of capacity from `pos` on, and
+    /// nothing else refers to the spare capacity while the window is used.
+    #[inline(always)]
+    unsafe fn lean_window<const N: usize>(&mut self, pos: usize) -> &mut [u8; N] {
+        // SAFETY: caller; zeroed before the reference is made.
+        unsafe {
+            let p = self.out.as_mut_ptr().add(pos);
+            p.write_bytes(0, N);
+            &mut *p.cast::<[u8; N]>()
+        }
+    }
+
+    /// Writes one byte at `pos` (room made by the caller).
+    #[inline(always)]
+    fn lean_byte(&mut self, pos: usize, b: u8) {
+        debug_assert!(pos < self.out.capacity());
+        // SAFETY: the caller made room for it.
+        unsafe { self.out.as_mut_ptr().add(pos).write(b) };
+    }
+
+    /// Makes the lean containers being encoded and their current keys owned
+    /// references (see the module docs). Called before anything that may
+    /// run Python code.
+    #[cold]
+    #[inline(never)]
+    fn own_ancestors(&mut self) {
+        let a = self.a;
+        for i in 0..self.lean_n {
+            let bit = 1u32 << i;
+            if self.lean_owned & bit == 0 {
+                // SAFETY: a container being encoded, alive (borrowed from
+                // its owned parent, or the caller's argument); GIL held.
+                unsafe { (a.incref)(self.markers[i] as Obj) };
+                self.lean_owned |= bit;
+            }
+            let k = self.lean_keys[i];
+            if !k.is_null() && self.lean_owned_keys & bit == 0 {
+                // SAFETY: as above (the key is held by the dict).
+                unsafe { (a.incref)(k) };
+                self.lean_owned_keys |= bit;
+            }
+        }
+    }
+
+    /// Enters the lean container `o` at level `idx` (`markers[idx]`).
+    #[inline(always)]
+    fn lean_push(&mut self, o: Obj, idx: usize) -> PyResult<()> {
+        if self.flag(D_CHECK_CIRCULAR) && self.markers[..idx].contains(&(o as usize)) {
+            return Err(self.lean_circular());
+        }
+        self.markers[idx] = o as usize;
+        self.lean_keys[idx] = core::ptr::null_mut();
+        self.n_markers = idx + 1;
+        self.lean_n = idx + 1;
+        self.depth += 1;
+        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn lean_circular(&mut self) -> PyErrSet {
+        self.own_ancestors();
+        raise(self.a, RaiseCode::Circular, None)
+    }
+
+    /// Leaves the lean container `o` at level `idx`.
+    #[inline(always)]
+    fn lean_pop(&mut self, o: Obj, idx: usize) {
+        self.depth -= 1;
+        self.n_markers = idx;
+        self.lean_n = idx;
+        let bit = 1u32 << idx;
+        if self.lean_owned & bit != 0 {
+            self.lean_owned &= !bit;
+            // SAFETY: the reference taken by `own_ancestors`; the ancestors
+            // are owned too, should Python code run.
+            unsafe { (self.a.decref)(o) };
+        }
+    }
+
+    /// Ends the use of the key at level `idx` (owned or not).
+    #[inline(always)]
+    fn lean_release_key(&mut self, idx: usize) {
+        let bit = 1u32 << idx;
+        if self.lean_owned_keys & bit != 0 {
+            self.lean_owned_keys &= !bit;
+            // SAFETY: the reference taken by `own_ancestors` (an exact str).
+            unsafe { (self.a.decref)(self.lean_keys[idx]) };
+        }
+        self.lean_keys[idx] = core::ptr::null_mut();
+    }
+
+    /// Adds the note of a failed item to the pending exception.
+    #[cold]
+    #[inline(never)]
+    fn lean_note(&mut self, container: Obj, what: Note<'_>) {
+        self.own_ancestors();
+        self.note(container, what);
+    }
+
+    /// The general path for the item `r` (borrowed from a lean container),
+    /// at `pos`, after its separator; returns the new position.
+    #[cold]
+    #[inline(never)]
+    fn lean_general(&mut self, r: Obj, pos: usize) -> PyResult<usize> {
+        self.own_ancestors();
+        // SAFETY: all bytes up to `pos` are written.
+        unsafe { self.out.set_len(pos) };
+        self.room(ITEM_ROOM)?;
+        // SAFETY: alive (held by its container, owned now); owned before
+        // any Python code can run.
+        let item = unsafe { PyRef::borrowed(self.a, r) };
+        self.value(item.as_ptr())?;
+        Ok(self.out.len())
+    }
+
+    /// An item that [`scalar_window`] declined, borrowed from a lean
+    /// container, at `pos` (after its separator, with at least
+    /// `number::MAX_NUMBER_LEN` bytes of room); returns the new position.
+    #[inline(always)]
+    fn lean_item(&mut self, r: Obj, pos: usize) -> PyResult<usize> {
+        let a = self.a;
+        let l = &a.layout;
+        // SAFETY: live object.
+        let t = unsafe { type_of(a, r) };
+        if t == a.list_type {
+            // SAFETY: exact list on a GIL build, verified layout.
+            if unsafe { fast::list_len(l, r) } == 0 {
+                // SAFETY: room made by the caller.
+                unsafe { self.out.as_mut_ptr().add(pos).cast::<[u8; 2]>().write_unaligned(*b"[]") };
+                return Ok(pos + 2);
+            }
+            return self.lean_list(r, pos);
+        }
+        if t == a.dict_type {
+            return self.lean_dict(r, pos);
+        }
+        if t == a.str_type {
+            // Strings that are long, not ASCII or need escapes: no Python
+            // code runs while they are written.
+            // SAFETY: exact str, alive for this call.
+            if let Some(v) = unsafe { fast::str_view(l, r) } {
+                // SAFETY: all bytes up to `pos` are written.
+                unsafe { self.out.set_len(pos) };
+                // A string that may need more room than there is may grow
+                // the buffer (see `lean_grow`; the margin covers the quotes
+                // and windows of a long string's pieces).
+                if self.out.spare() < v.max_escaped_len().saturating_add(256) {
+                    self.own_ancestors();
+                }
+                self.write_str_view(v)?;
+                return Ok(self.out.len());
+            }
+        }
+        self.lean_general(r, pos)
+    }
+
+    /// Encodes the non-empty exact list `o` (alive, possibly borrowed) at
+    /// `pos`; returns the position after it.
+    #[inline(never)]
+    fn lean_list(&mut self, o: Obj, pos: usize) -> PyResult<usize> {
+        let idx = self.lean_n;
+        if idx >= LEAN_DEPTH || self.depth >= self.max_depth {
+            return self.lean_general(o, pos);
+        }
+        self.lean_push(o, idx)?;
+        let r = self.lean_list_items(o, pos);
+        self.lean_pop(o, idx);
+        r
+    }
+
+    #[inline(always)]
+    fn lean_list_items(&mut self, o: Obj, mut pos: usize) -> PyResult<usize> {
+        let a = self.a;
+        let l = &a.layout;
+        let ascii = self.flag(D_ASCII);
+        let Some(seps) = self.short_seps else { unreachable!() };
+        let (sep, sep_len) = seps.item();
+        self.lean_room(pos, LIST_W)?;
+        self.lean_byte(pos, b'[');
+        pos += 1;
+        let mut i: Ssize = 0;
+        loop {
+            // Read again for every item: a general step may change the list.
+            // SAFETY: exact list on a GIL build, verified layout.
+            if i >= unsafe { fast::list_len(l, o) } {
+                break;
+            }
+            self.lean_room(pos, LIST_W)?;
+            // SAFETY: index in range (size read just now); borrowed item.
+            let r = unsafe { fast::list_item(l, o, i) };
+            // SAFETY: `LIST_W` bytes of room at `pos` (just made).
+            let w: &mut [u8; LIST_W] = unsafe { self.lean_window(pos) };
+            // The separator is written first; it counts only with the item.
+            w[..2].copy_from_slice(&sep);
+            let s = if i > 0 { sep_len } else { 0 };
+            let Some(v) = w[s..].first_chunk_mut() else { unreachable!() };
+            if let Some(len) = scalar_window(a, ascii, r, v) {
+                pos += s + len;
+                i += 1;
+                continue;
+            }
+            match self.lean_item(r, pos + s) {
+                Ok(p) => pos = p,
+                Err(e) => {
+                    self.lean_note(o, Note::ListItem(i));
+                    return Err(e);
+                }
+            }
+            i += 1;
+        }
+        self.lean_room(pos, 1)?;
+        self.lean_byte(pos, b']');
+        Ok(pos + 1)
+    }
+
+    /// Encodes the exact dict `d` (alive, possibly borrowed) at `pos`, with
+    /// at least `number::MAX_NUMBER_LEN` bytes of room; returns the position
+    /// after it.
+    #[inline(never)]
+    fn lean_dict(&mut self, d: Obj, pos: usize) -> PyResult<usize> {
+        // SAFETY: exact dict; GIL held.
+        if unsafe { (self.a.dict_size)(d) } == 0 {
+            // SAFETY: room made by the caller.
+            unsafe { self.out.as_mut_ptr().add(pos).cast::<[u8; 2]>().write_unaligned(*b"{}") };
+            return Ok(pos + 2);
+        }
+        let idx = self.lean_n;
+        if idx >= LEAN_DEPTH || self.depth >= self.max_depth {
+            return self.lean_general(d, pos);
+        }
+        self.lean_push(d, idx)?;
+        let r = self.lean_members(d, idx, pos);
+        self.lean_release_key(idx);
+        self.lean_pop(d, idx);
+        r
+    }
+
+    #[inline(always)]
+    fn lean_members(&mut self, d: Obj, idx: usize, mut pos: usize) -> PyResult<usize> {
+        let a = self.a;
+        let l = &a.layout;
+        let ascii = self.flag(D_ASCII);
+        let Some(seps) = self.short_seps else { unreachable!() };
+        self.lean_room(pos, DICT_W)?;
+        self.lean_byte(pos, b'{');
+        pos += 1;
+        let mut first = true;
+        let mut it: Ssize = 0;
+        loop {
+            self.lean_room(pos, DICT_W)?;
+            let mut k: Obj = core::ptr::null_mut();
+            let mut v: Obj = core::ptr::null_mut();
+            // SAFETY: exact dict; GIL held. Borrowed key and value.
+            if unsafe { (a.dict_next)(d, &mut it, &mut k, &mut v) } == 0 {
+                break;
+            }
+            const K: usize = escape::MAX_SHORT_KEY_LEN;
+            // SAFETY: `DICT_W` bytes of room at `pos` (just made).
+            let kw: &mut [u8; K] = unsafe { self.lean_window(pos) };
+            // SAFETY: live object.
+            let short = if unsafe { type_of(a, k) } == a.str_type {
+                // SAFETY: exact str, kept alive by the dict; no Python code
+                // runs while its bytes are used.
+                match unsafe { fast::ascii_str(l, k) } {
+                    Some(b) => escape::format_short_key(kw, &seps, first, b, ascii),
+                    None => None,
+                }
+            } else {
+                None
+            };
+            let Some(klen) = short else {
+                // Other keys: the whole member takes the general steps.
+                let (p, written) = self.lean_general_member(d, k, v, first, pos)?;
+                pos = p;
+                first &= !written;
+                continue;
+            };
+            first = false;
+            pos += klen;
+            const V: usize = number::MAX_NUMBER_LEN;
+            // SAFETY: `klen + V <= DICT_W` bytes of room at `pos - klen`.
+            let vw: &mut [u8; V] = unsafe { self.lean_window(pos) };
+            if let Some(vlen) = scalar_window(a, ascii, v, vw) {
+                pos += vlen;
+                continue;
+            }
+            // The key is needed for a note if the value fails.
+            self.lean_keys[idx] = k;
+            match self.lean_item(v, pos) {
+                Ok(p) => pos = p,
+                Err(e) => {
+                    self.own_ancestors();
+                    // SAFETY: owned by `own_ancestors` (an exact str).
+                    let ko = unsafe { PyRef::borrowed(a, k) };
+                    self.note(d, Note::DictItem(&ko));
+                    return Err(e);
+                }
+            }
+            self.lean_release_key(idx);
+        }
+        self.lean_room(pos, 1)?;
+        self.lean_byte(pos, b'}');
+        Ok(pos + 1)
+    }
+
+    /// A member whose key is not a short ASCII `str` without escapes,
+    /// written by the general steps (`key`, which skips it with `skipkeys`,
+    /// and `member`); returns the new position and whether it was written.
+    #[cold]
+    #[inline(never)]
+    fn lean_general_member(&mut self, d: Obj, k: Obj, v: Obj, first: bool, pos: usize) -> PyResult<(usize, bool)> {
+        self.own_ancestors();
+        // SAFETY: all bytes up to `pos` are written.
+        unsafe { self.out.set_len(pos) };
+        self.room(ITEM_ROOM)?;
+        let written = self.key(k, first)?;
+        if written {
+            self.member(d, k, v)?;
+        }
+        Ok((self.out.len(), written))
+    }
+}

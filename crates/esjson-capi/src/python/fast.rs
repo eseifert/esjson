@@ -216,6 +216,20 @@ pub enum StrView<'a> {
     Ucs4(&'a [u32]),
 }
 
+impl StrView<'_> {
+    /// The most bytes the escaping writers append for these characters,
+    /// their working space included (`escape::max_str_len`/`max_units_len`).
+    #[inline(always)]
+    pub fn max_escaped_len(&self) -> usize {
+        match self {
+            StrView::Ascii(b) => esjson_core::escape::max_str_len(b.len()),
+            StrView::Ucs1(u) => esjson_core::escape::max_units_len(u.len()),
+            StrView::Ucs2(u) => esjson_core::escape::max_units_len(u.len()),
+            StrView::Ucs4(u) => esjson_core::escape::max_units_len(u.len()),
+        }
+    }
+}
+
 /// The characters of an exact compact `str` (`LAYOUT_STR_KINDS`), else None.
 ///
 /// # Safety

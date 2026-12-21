@@ -13,7 +13,9 @@
 //! if it is an exact `str`/`int`/`float`/`bool`/`None` whose encoding cannot
 //! run Python code (so nothing can mutate the container meanwhile). Every
 //! other child is turned into an owned reference first, like CPython does
-//! since gh-142831.
+//! since gh-142831. The lean encoder (`lean`), used for the common
+//! configurations, also borrows nested lists and dicts, and owns them before
+//! any step that may run Python code.
 
 use core::cell::RefCell;
 use core::ffi::c_int;
@@ -31,6 +33,8 @@ use super::out::{Out, Target};
 use super::{
     Api, PyErrSet, PyRef, PyResult, RaiseCode, arg_i64, call, fast_args, guard, int, raise, str_data, type_of,
 };
+
+mod lean;
 
 /// Dumps flags (must match `esjson/__init__.py`).
 pub(super) const D_ASCII: u32 = 1;
@@ -111,6 +115,17 @@ struct Encoder<'a> {
     write_failed: bool,
     /// The layouts [`scalar_window`] reads are verified.
     fast_scalars: bool,
+    /// The lean encoder is used (see `lean`).
+    lean: bool,
+    /// Number of lean levels (containers of the lean encoder being encoded,
+    /// the first entries of `markers`).
+    lean_n: usize,
+    /// Per lean level (`markers` index): the key of the member being
+    /// encoded, if its value is a lean container, else NULL.
+    lean_keys: [Obj; MARKER_SCAN],
+    /// Lean levels whose container (bit `i`) or key is an owned reference.
+    lean_owned: u32,
+    lean_owned_keys: u32,
 }
 
 /// The room function for the core's `try_` string writers: makes room for
@@ -273,23 +288,8 @@ impl<'a> Encoder<'a> {
         let ascii = self.flag(D_ASCII);
         if l.has(LAYOUT_STR_KINDS) {
             // SAFETY: exact str, alive for this call.
-            match unsafe { fast::str_view(l, p) } {
-                Some(StrView::Ascii(b)) => {
-                    return escape::try_write_str(&mut self.out, b, ascii, make_room);
-                }
-                Some(StrView::Ucs1(u)) => {
-                    escape::try_write_units(&mut self.out, u, ascii, make_room)?;
-                    return Ok(());
-                }
-                Some(StrView::Ucs2(u)) => {
-                    self.surrogates |= escape::try_write_units(&mut self.out, u, ascii, make_room)?;
-                    return Ok(());
-                }
-                Some(StrView::Ucs4(u)) => {
-                    self.surrogates |= escape::try_write_units(&mut self.out, u, ascii, make_room)?;
-                    return Ok(());
-                }
-                None => {}
+            if let Some(v) = unsafe { fast::str_view(l, p) } {
+                return self.write_str_view(v);
             }
         } else if l.has(LAYOUT_STR) {
             // SAFETY: exact str, alive for this call.
@@ -298,6 +298,24 @@ impl<'a> Encoder<'a> {
             }
         }
         self.write_str(p)
+    }
+
+    /// Writes the characters of a compact `str` (runs no Python code).
+    #[inline(always)]
+    fn write_str_view(&mut self, v: StrView<'_>) -> PyResult<()> {
+        let ascii = self.flag(D_ASCII);
+        match v {
+            StrView::Ascii(b) => escape::try_write_str(&mut self.out, b, ascii, make_room),
+            StrView::Ucs1(u) => escape::try_write_units(&mut self.out, u, ascii, make_room).map(|_| ()),
+            StrView::Ucs2(u) => {
+                self.surrogates |= escape::try_write_units(&mut self.out, u, ascii, make_room)?;
+                Ok(())
+            }
+            StrView::Ucs4(u) => {
+                self.surrogates |= escape::try_write_units(&mut self.out, u, ascii, make_room)?;
+                Ok(())
+            }
+        }
     }
 
     /// Writes an `int` (or subclass) like `int.__repr__`.
@@ -1456,6 +1474,7 @@ pub(super) fn dumps_impl<'a>(
         Target::Str
     };
     let out = Out::new(a, BUFFER.with(|b| b.take()), target);
+    let short_seps = if indent.is_none() { escape::ShortSeps::new(item_sep, key_sep) } else { None };
     let mut enc = Encoder {
         a,
         out,
@@ -1468,13 +1487,18 @@ pub(super) fn dumps_impl<'a>(
         n_markers: 0,
         deep_markers: None,
         surrogates: false,
-        short_seps: if indent.is_none() { escape::ShortSeps::new(item_sep, key_sep) } else { None },
+        short_seps,
         max_depth: MAX_DEPTH.load(Ordering::Relaxed),
         depth: 0,
         level: 0,
         fp,
         write_failed: false,
         fast_scalars: a.layout.has(LAYOUT_INT) && a.layout.has(LAYOUT_FLOAT) && a.layout.has(LAYOUT_STR),
+        lean: Encoder::lean_ok(a, flags, fp, short_seps.is_some()),
+        lean_n: 0,
+        lean_keys: [core::ptr::null_mut(); MARKER_SCAN],
+        lean_owned: 0,
+        lean_owned_keys: 0,
     };
     // Start at a power of two: the writers reserve fixed-size windows (up to
     // 40 bytes), and growing an empty buffer to such an odd size first would
@@ -1484,7 +1508,7 @@ pub(super) fn dumps_impl<'a>(
     // for canada.json).
     // Also the room of the top-level value (ITEM_ROOM).
     enc.out.grow(4096)?;
-    let result = enc.value(obj);
+    let result = if enc.lean { enc.lean_value(obj) } else { enc.value(obj) };
     let (result, mut buffer) = match result {
         Ok(()) if !fp.is_null() => {
             let r = enc.write_out().map(|()| {
