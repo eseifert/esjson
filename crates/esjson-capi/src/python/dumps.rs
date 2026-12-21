@@ -130,6 +130,8 @@ struct Encoder<'a> {
     lean_owned_keys: u32,
     /// Advanced by every lean step that may run Python code.
     lean_epoch: u64,
+    /// One bit per lean level's container (see `lean_push`).
+    lean_filter: u64,
 }
 
 /// The room function for the core's `try_` string writers: makes room for
@@ -1504,6 +1506,7 @@ pub(super) fn dumps_impl<'a>(
         lean_owned: 0,
         lean_owned_keys: 0,
         lean_epoch: 0,
+        lean_filter: 0,
     };
     // Start at a power of two: the writers reserve fixed-size windows (up to
     // 40 bytes), and growing an empty buffer to such an odd size first would

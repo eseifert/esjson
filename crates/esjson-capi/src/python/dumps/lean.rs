@@ -43,6 +43,12 @@
 
 use super::*;
 
+// Output positions and item counters use wrapping arithmetic: a position
+// never exceeds the buffer's capacity (at most `isize::MAX`) and grows only
+// within room made before, and counters stay below a list's size, so none can
+// overflow; the release build's overflow checks cost an instruction each in
+// the item steps.
+
 /// Containers at this depth or deeper are encoded by the general path.
 const LEAN_DEPTH: usize = if SHALLOW_DEPTH < MARKER_SCAN { SHALLOW_DEPTH } else { MARKER_SCAN };
 const _: () = assert!(LEAN_DEPTH <= u32::BITS as usize);
@@ -96,7 +102,8 @@ impl<'a> Encoder<'a> {
     /// Makes room for `n` bytes at `pos`.
     #[inline(always)]
     fn lean_room(&mut self, pos: usize, n: usize) -> PyResult<()> {
-        if self.out.capacity() - pos < n { self.lean_grow(pos, n) } else { Ok(()) }
+        // `pos` never exceeds the capacity.
+        if self.out.capacity().wrapping_sub(pos) < n { self.lean_grow(pos, n) } else { Ok(()) }
     }
 
     /// Grows the buffer for `n` bytes at `pos`, which becomes the length.
@@ -140,6 +147,9 @@ impl<'a> Encoder<'a> {
     #[inline(never)]
     fn own_ancestors(&mut self) {
         let a = self.a;
+        // The general encoder's view of the lean levels.
+        self.depth = self.lean_n;
+        self.n_markers = self.lean_n;
         // Dict cursors are read again after this point.
         self.lean_epoch = self.lean_epoch.wrapping_add(1);
         for i in 0..self.lean_n {
@@ -159,18 +169,27 @@ impl<'a> Encoder<'a> {
         }
     }
 
-    /// Enters the lean container `o` at level `idx` (`markers[idx]`).
+    /// Enters the lean container `o` at level `idx` (`markers[idx]`);
+    /// returns the filter of the ancestors, for [`Self::lean_pop`].
+    ///
+    /// The ancestors are only scanned for `o` (with `check_circular`) if `o`'s
+    /// bit is set in a 64-bit filter of their addresses, nearly never for
+    /// documents without cycles. `depth` and `n_markers` (both `lean_n` here)
+    /// are only set for the general encoder, by `own_ancestors`.
     #[inline(always)]
-    fn lean_push(&mut self, o: Obj, idx: usize) -> PyResult<()> {
-        if self.flag(D_CHECK_CIRCULAR) && self.markers[..idx].contains(&(o as usize)) {
+    fn lean_push(&mut self, o: Obj, idx: usize) -> PyResult<u64> {
+        let filter = self.lean_filter;
+        // A bit chosen by the address's middle bits (objects are 16-byte
+        // aligned; a multiplicative hash spreads neighbouring objects).
+        let bit = 1u64 << ((o as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 58);
+        if filter & bit != 0 && self.flag(D_CHECK_CIRCULAR) && self.markers[..idx].contains(&(o as usize)) {
             return Err(self.lean_circular());
         }
+        self.lean_filter = filter | bit;
         self.markers[idx] = o as usize;
         self.lean_keys[idx] = core::ptr::null_mut();
-        self.n_markers = idx + 1;
         self.lean_n = idx + 1;
-        self.depth += 1;
-        Ok(())
+        Ok(filter)
     }
 
     #[cold]
@@ -180,12 +199,12 @@ impl<'a> Encoder<'a> {
         raise(self.a, RaiseCode::Circular, None)
     }
 
-    /// Leaves the lean container `o` at level `idx`.
+    /// Leaves the lean container `o` at level `idx` (`filter` from
+    /// [`Self::lean_push`]).
     #[inline(always)]
-    fn lean_pop(&mut self, o: Obj, idx: usize) {
-        self.depth -= 1;
-        self.n_markers = idx;
+    fn lean_pop(&mut self, o: Obj, idx: usize, filter: u64) {
         self.lean_n = idx;
+        self.lean_filter = filter;
         let bit = 1u32 << idx;
         if self.lean_owned & bit != 0 {
             self.lean_owned &= !bit;
@@ -245,7 +264,7 @@ impl<'a> Encoder<'a> {
             if unsafe { fast::list_len(l, r) } == 0 {
                 // SAFETY: room made by the caller.
                 unsafe { self.out.as_mut_ptr().add(pos).cast::<[u8; 2]>().write_unaligned(*b"[]") };
-                return Ok(pos + 2);
+                return Ok(pos.wrapping_add(2));
             }
             return self.lean_list(r, pos);
         }
@@ -271,12 +290,13 @@ impl<'a> Encoder<'a> {
     #[inline(never)]
     fn lean_list(&mut self, o: Obj, pos: usize) -> PyResult<usize> {
         let idx = self.lean_n;
-        if idx >= LEAN_DEPTH || self.depth >= self.max_depth {
+        // The depth is the number of lean levels.
+        if idx >= LEAN_DEPTH || idx >= self.max_depth {
             return self.lean_general(o, pos);
         }
-        self.lean_push(o, idx)?;
+        let filter = self.lean_push(o, idx)?;
         let r = self.lean_list_items(o, pos);
-        self.lean_pop(o, idx);
+        self.lean_pop(o, idx, filter);
         r
     }
 
@@ -289,7 +309,7 @@ impl<'a> Encoder<'a> {
         let (sep, sep_len) = seps.item();
         self.lean_room(pos, LIST_W)?;
         self.lean_byte(pos, b'[');
-        pos += 1;
+        pos = pos.wrapping_add(1);
         let mut i: Ssize = 0;
         loop {
             // Read again for every item: a general step may change the list.
@@ -307,22 +327,22 @@ impl<'a> Encoder<'a> {
             let s = if i > 0 { sep_len } else { 0 };
             let Some(v) = w[s..].first_chunk_mut() else { unreachable!() };
             if let Some(len) = scalar_window(a, ascii, r, v) {
-                pos += s + len;
-                i += 1;
+                pos = pos.wrapping_add(s + len);
+                i = i.wrapping_add(1);
                 continue;
             }
-            match self.lean_item(r, pos + s) {
+            match self.lean_item(r, pos.wrapping_add(s)) {
                 Ok(p) => pos = p,
                 Err(e) => {
                     self.lean_note(o, Note::ListItem(i));
                     return Err(e);
                 }
             }
-            i += 1;
+            i = i.wrapping_add(1);
         }
         self.lean_room(pos, 1)?;
         self.lean_byte(pos, b']');
-        Ok(pos + 1)
+        Ok(pos.wrapping_add(1))
     }
 
     /// A cursor over the entries of the exact dict `d`, if it can be read
@@ -366,16 +386,16 @@ impl<'a> Encoder<'a> {
         if len == 0 {
             // SAFETY: room made by the caller.
             unsafe { self.out.as_mut_ptr().add(pos).cast::<[u8; 2]>().write_unaligned(*b"{}") };
-            return Ok(pos + 2);
+            return Ok(pos.wrapping_add(2));
         }
         let idx = self.lean_n;
-        if idx >= LEAN_DEPTH || self.depth >= self.max_depth {
+        if idx >= LEAN_DEPTH || idx >= self.max_depth {
             return self.lean_general(d, pos);
         }
-        self.lean_push(d, idx)?;
+        let filter = self.lean_push(d, idx)?;
         let r = self.lean_members(d, idx, pos);
         self.lean_release_key(idx);
-        self.lean_pop(d, idx);
+        self.lean_pop(d, idx, filter);
         r
     }
 
@@ -387,7 +407,7 @@ impl<'a> Encoder<'a> {
         let Some(seps) = self.short_seps else { unreachable!() };
         self.lean_room(pos, DICT_W)?;
         self.lean_byte(pos, b'{');
-        pos += 1;
+        pos = pos.wrapping_add(1);
         let mut first = true;
         let mut it: Ssize = 0;
         // The table is read once, and again after any step that may have
@@ -431,12 +451,12 @@ impl<'a> Encoder<'a> {
                 continue;
             };
             first = false;
-            pos += klen;
+            pos = pos.wrapping_add(klen);
             const V: usize = number::MAX_NUMBER_LEN;
             // SAFETY: `klen + V <= DICT_W` bytes of room at `pos - klen`.
             let vw: &mut [u8; V] = unsafe { self.lean_window(pos) };
             if let Some(vlen) = scalar_window(a, ascii, v, vw) {
-                pos += vlen;
+                pos = pos.wrapping_add(vlen);
                 continue;
             }
             // The key is needed for a note if the value fails.
@@ -455,7 +475,7 @@ impl<'a> Encoder<'a> {
         }
         self.lean_room(pos, 1)?;
         self.lean_byte(pos, b'}');
-        Ok(pos + 1)
+        Ok(pos.wrapping_add(1))
     }
 
     /// A member whose key is not a short ASCII `str` without escapes,

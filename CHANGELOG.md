@@ -21,6 +21,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - `dumps`/`dumpb` write outputs above 64 KiB directly into the result object: about half the peak memory (records.json 12.1 → 6.8 MB); `twitter.json` 25% faster.
 - `dumps`/`dumpb` encode nested lists and dicts in a lean loop (borrowed references, empty ones like scalars): `citm_catalog.json` 34%, `small.json` 18%, `canada.json` 14% faster.
 - `dumps`/`dumpb` read the entries of exact dicts in place (verified layout, 3.12+): `citm_catalog.json` 13%, `twitter.json` 4% faster.
+- `dumps`/`dumpb` check nested containers for cycles through a filter and keep less state per container: `records.json` 5%, `canada.json` 3% faster.
 
 ## [0.3.0] - 2026-12-14
 
