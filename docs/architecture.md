@@ -87,7 +87,7 @@ Calling a C-API function for every list item, number and string costs more than 
 | tuple | `ob_size`, inline items (`ob_hash` precedes them since 3.14) | iterating exact tuples |
 | float | `ob_fval` | encoding exact floats |
 | str | length, the `compact`/`ascii`/`kind` state bits, inline data (ASCII, Latin-1, UCS-2, UCS-4) | parsing `str` documents and encoding strings straight from their storage (no UTF-8 copy is created or cached in the object) and creating new ASCII strings (`PyUnicode_New` + copy) |
-| int | one 30-bit digit after `lv_tag` (3.12+) or the signed `ob_size` (before) | encoding exact ints below 2³⁰ |
+| int | up to two 30-bit digits after `lv_tag` (3.12+) or the signed `ob_size` (before) | encoding exact ints below 2⁶⁰ in magnitude |
 | bytes | `ob_size` | shortening the result of `dumpb` to its length in place (and the str's length for `dumps`) |
 | dict | `ma_used`, `ma_keys`, `ma_values`; of the keys object `dk_log2_index_bytes`, `dk_kind`, `dk_nentries` and the entries after the index table (GIL builds of 3.12+, the same layout up to 3.15) | iterating the combined tables of exact dicts in the lean encoder like `_PyDict_Next` (split tables and unknown kinds use `PyDict_Next`) |
 

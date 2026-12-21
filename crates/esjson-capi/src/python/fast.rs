@@ -392,7 +392,8 @@ pub unsafe fn shorten_in_place(l: &Layout, o: Obj, data: *mut u8, len: usize, is
     }
 }
 
-/// Value of an exact int that fits in one 30-bit digit, else None.
+/// Value of an exact int of at most two 30-bit digits (below 2**60 in
+/// magnitude), else None.
 ///
 /// # Safety
 /// `o` is an exact int.
@@ -400,29 +401,23 @@ pub unsafe fn shorten_in_place(l: &Layout, o: Obj, data: *mut u8, len: usize, is
 pub unsafe fn small_int(l: &Layout, o: Obj) -> Option<i64> {
     // SAFETY: verified offsets of lv_tag/ob_size and the first digit.
     let tag = unsafe { field::<Ssize>(o, l.int_tag) };
-    if l.flags & LAYOUT_INT_TAG != 0 {
+    let (ndigits, negative) = if l.flags & LAYOUT_INT_TAG != 0 {
         // 3.12+: lv_tag = ndigits << 3 | sign (0 positive, 1 zero, 2 negative)
-        let ndigits = (tag as usize) >> 3;
-        if ndigits > 1 {
-            return None;
-        }
-        let sign = tag & 3;
-        if sign == 1 || ndigits == 0 {
+        if tag & 3 == 1 {
             return Some(0);
         }
-        // SAFETY: one digit present.
-        let d = unsafe { field::<u32>(o, l.int_digit) } as i64;
-        Some(if sign == 2 { -d } else { d })
+        ((tag as usize) >> 3, tag & 3 == 2)
     } else {
         // < 3.12: ob_size = signed number of digits
-        if !(-1..=1).contains(&tag) {
-            return None;
-        }
-        if tag == 0 {
-            return Some(0);
-        }
-        // SAFETY: one digit present.
-        let d = unsafe { field::<u32>(o, l.int_digit) } as i64;
-        Some(if tag < 0 { -d } else { d })
-    }
+        (tag.unsigned_abs(), tag < 0)
+    };
+    let v = match ndigits {
+        0 => return Some(0),
+        // SAFETY: one digit present (the digits follow each other).
+        1 => i64::from(unsafe { field::<u32>(o, l.int_digit) }),
+        // SAFETY: two digits present.
+        2 => unsafe { i64::from(field::<u32>(o, l.int_digit)) | i64::from(field::<u32>(o, l.int_digit + 4)) << 30 },
+        _ => return None,
+    };
+    Some(if negative { -v } else { v })
 }

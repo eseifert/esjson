@@ -120,9 +120,25 @@ def test_dict_keys(seps, ensure_ascii, check_dumps):
     check_dumps({(1,): 0}, skipkeys=True, **opts)
 
 
-SCALARS = [None, True, False, 0, 7, -7, 99, 100, -1000, 9999, 10_000, 2**30, -(2**31), 2**63, -(2**70), 0.0, -0.0, 1.5,
+SCALARS = [None, True, False, 0, 7, -7, 99, 100, -1000, 9999, 10_000, 2**30 - 1, 2**30, -(2**31), 1372701600000,
+           2**60 - 1, -(2**60 - 1), 2**60, -(2**60), 2**63, -(2**70), 0.0, -0.0, 1.5,
            1e22, 1e-7, -123.456, 1 / 3, float("inf"), float("-inf"), float("nan"), "", "a", "x" * 32, "x" * 33,
            "y" * 5000, 'q"', "tab\t", "\x7f", "é", "€", "😀", "\ud800"]
+
+
+def test_ints_at_digit_boundaries(check_dumps):
+    # Exact ints of one and two 30-bit digits are read in place, longer
+    # ones through the C API: every boundary, both signs, fresh objects (not
+    # the cached small ints), as items, values and keys, on every path.
+    vals = []
+    for b in (0, 1, 29, 30, 31, 59, 60, 61, 62, 63, 64, 90, 91):
+        for d in (-1, 0, 1):
+            v = 2**b + d
+            vals += [int(str(v)), int(str(-v))]
+    docs = [vals, {"k": vals}, [{"v": v} for v in vals], {v: v for v in vals}, [[v] for v in vals]]
+    for doc in docs:
+        for kw in ({}, {"indent": 1}, {"separators": (",", ":")}, {"sort_keys": True}):
+            check_dumps(doc, **kw)
 
 
 @pytest.mark.parametrize("seps", [None, (",", ":"), (", ", ": "), (" , ", ":")])

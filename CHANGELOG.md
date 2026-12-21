@@ -22,6 +22,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - `dumps`/`dumpb` encode nested lists and dicts in a lean loop (borrowed references, empty ones like scalars): `citm_catalog.json` 34%, `small.json` 18%, `canada.json` 14% faster.
 - `dumps`/`dumpb` read the entries of exact dicts in place (verified layout, 3.12+): `citm_catalog.json` 13%, `twitter.json` 4% faster.
 - `dumps`/`dumpb` check nested containers for cycles through a filter and keep less state per container: `records.json` 5%, `canada.json` 3% faster.
+- `dumps`/`dumpb` read ints below 2⁶⁰ in place (before: below 2³⁰): `records.json` 13%, `citm_catalog.json` 5% faster.
 
 ## [0.3.0] - 2026-12-14
 

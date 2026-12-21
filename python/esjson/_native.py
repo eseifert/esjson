@@ -254,7 +254,7 @@ LAYOUT_LIST = 1      # PyListObject: ob_size, ob_item
 LAYOUT_TUPLE = 2     # PyTupleObject: inline ob_item
 LAYOUT_FLOAT = 4     # PyFloatObject: ob_fval
 LAYOUT_STR = 8       # compact ASCII str: length, state bits, inline data
-LAYOUT_INT = 16      # compact int value (one 30-bit digit)
+LAYOUT_INT = 16      # int value of up to two 30-bit digits
 LAYOUT_INT_TAG = 32  # int uses lv_tag (3.12+) instead of a signed ob_size
 LAYOUT_STR_KINDS = 64  # compact non-ASCII str: kind bits, inline UCS1/UCS2/UCS4 data
 LAYOUT_BYTES = 128   # PyBytesObject: ob_size (the result of dumpb is sized in place)
@@ -401,28 +401,31 @@ def _probe_layout(ob_type_offset):
     if check(kinds_layout):
         out["flags"] |= LAYOUT_STR_KINDS
 
-    # int: one 30-bit digit after lv_tag (3.12+) or after a signed ob_size.
+    # int: 30-bit digits after lv_tag (3.12+) or after a signed ob_size; ints
+    # of up to two digits (below 2**60 in magnitude) are read in place.
     def int_layout():
         if sys.int_info.bits_per_digit != 30 or ctypes.sizeof(ctypes.c_uint32) != 4:
             return False
         tagged = sys.version_info >= (3, 12)
         digit_off = size_off + P
-        compact = [0, 1, -1, 7, -7, 255, 256, 2**29, -(2**29), 2**30 - 1, -(2**30 - 1), 123456789, -987654321]
-        big = [2**30, -(2**30), 2**62, -(2**62), 10**30]
+        compact = [0, 1, -1, 7, -7, 255, 256, 2**29, -(2**29), 2**30 - 1, -(2**30 - 1), 123456789, -987654321,
+                   2**30, -(2**30), 2**30 + 12345, 1372701600000, -505874924095815681, 2**60 - 1, -(2**60 - 1)]
+        big = [2**60, -(2**60), 2**62, -(2**62), 10**30]
         for v in [int(str(x)) for x in compact + big]:  # fresh objects, not cached small ints only
             tag = c_ssize_t.from_address(id(v) + size_off).value
             if tagged:
                 ndigits, sign = tag >> 3, tag & 3
-                is_compact = ndigits <= 1
-                if is_compact:
-                    d = rd_u32(id(v) + digit_off) if ndigits else 0
-                    got = 0 if sign == 1 else (-d if sign == 2 else d)
+                negative = sign == 2
             else:
-                is_compact = -1 <= tag <= 1
-                if is_compact:
-                    d = rd_u32(id(v) + digit_off) if tag else 0
-                    got = d if tag >= 0 else -d
-            if is_compact != (abs(v) < 2**30) or (is_compact and got != v):
+                ndigits, negative = abs(tag), tag < 0
+            is_compact = ndigits <= 2
+            if is_compact:
+                digits = [rd_u32(id(v) + digit_off + 4 * i) for i in range(ndigits)]
+                got = sum(d << (30 * i) for i, d in enumerate(digits))
+                got = -got if negative else got
+                if tagged and (sign == 1) != (v == 0):
+                    return False
+            if is_compact != (abs(v) < 2**60) or (is_compact and got != v):
                 return False
         out.update(int_tag=size_off, int_digit=digit_off)
         out["flags"] |= LAYOUT_INT | (LAYOUT_INT_TAG if tagged else 0)
