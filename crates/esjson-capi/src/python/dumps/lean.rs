@@ -10,10 +10,13 @@
 //! scalars, and nested containers are encoded from *borrowed* references.
 //!
 //! Borrowing a container is sound only while no Python code can run, and
-//! nothing the lean encoder does itself runs Python code. Every other step
-//! (an item the general encoder handles, an error, a note, and also an
-//! allocation that may fail: creating its `MemoryError` may run the garbage
-//! collector) first calls [`Encoder::own_ancestors`], which makes the lean containers being
+//! nothing the lean encoder does itself runs Python code: a failed
+//! allocation raises `MemoryError` through `PyErr_NoMemory`, which on 3.12+
+//! takes a preallocated instance (or the interpreter's last-resort one) and
+//! so cannot start the garbage collector (growing the buffer for container
+//! items owns the ancestors all the same, which costs nothing measurable).
+//! Every other step (an item the general encoder handles, an error, a note)
+//! first calls [`Encoder::own_ancestors`], which makes the lean containers being
 //! encoded, and the keys that lead to them, owned references; each is
 //! released when its container or member is done. A release that frees an
 //! object can run Python code (finalizers), but only for an owned
@@ -94,8 +97,7 @@ impl<'a> Encoder<'a> {
     }
 
     /// Grows the buffer for `n` bytes at `pos`, which becomes the length.
-    /// A failure raises `MemoryError`, whose creation may run the garbage
-    /// collector: the ancestors are owned first.
+    /// The ancestors are owned first (rare; see the module docs).
     #[cold]
     #[inline(never)]
     fn lean_grow(&mut self, pos: usize, n: usize) -> PyResult<()> {
@@ -252,12 +254,6 @@ impl<'a> Encoder<'a> {
             if let Some(v) = unsafe { fast::str_view(l, r) } {
                 // SAFETY: all bytes up to `pos` are written.
                 unsafe { self.out.set_len(pos) };
-                // A string that may need more room than there is may grow
-                // the buffer (see `lean_grow`; the margin covers the quotes
-                // and windows of a long string's pieces).
-                if self.out.spare() < v.max_escaped_len().saturating_add(256) {
-                    self.own_ancestors();
-                }
                 self.write_str_view(v)?;
                 return Ok(self.out.len());
             }
