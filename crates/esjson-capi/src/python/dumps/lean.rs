@@ -25,8 +25,11 @@
 //! are exact `str`, whose release runs no Python code.
 //!
 //! After a general step, a container may have changed: list sizes and item
-//! arrays are read again for every item, and dicts are iterated with
-//! `PyDict_Next`, which reads the current table, as in the general path.
+//! arrays are read again for every item, and dicts are iterated like
+//! `PyDict_Next` (which reads the current table, as in the general path):
+//! with a verified layout (`LAYOUT_DICT`), the entries of a combined table
+//! are read in place through a cursor that is made again after every step
+//! that may have run Python code (`lean_epoch`), else with `PyDict_Next`.
 //!
 //! The lean containers are the first `lean_n` entries of `markers` (also
 //! without `check_circular`, which only adds the check), so the general
@@ -137,6 +140,8 @@ impl<'a> Encoder<'a> {
     #[inline(never)]
     fn own_ancestors(&mut self) {
         let a = self.a;
+        // Dict cursors are read again after this point.
+        self.lean_epoch = self.lean_epoch.wrapping_add(1);
         for i in 0..self.lean_n {
             let bit = 1u32 << i;
             if self.lean_owned & bit == 0 {
@@ -320,13 +325,45 @@ impl<'a> Encoder<'a> {
         Ok(pos + 1)
     }
 
+    /// A cursor over the entries of the exact dict `d`, if it can be read
+    /// in place (`LAYOUT_DICT`).
+    ///
+    /// # Safety
+    /// `d` is an exact dict; GIL held.
+    #[inline(always)]
+    unsafe fn lean_cursor(&self, d: Obj) -> Option<fast::DictCursor> {
+        let l = &self.a.layout;
+        // SAFETY: caller.
+        if l.has(LAYOUT_DICT) { unsafe { fast::dict_cursor(l, d) } } else { None }
+    }
+
+    /// The next member of `d` from position `it`: from `cursor`, else
+    /// `PyDict_Next` (which reads the current table).
+    ///
+    /// # Safety
+    /// `d` is an exact dict; GIL held; `cursor` is None or was made for
+    /// `d` with no Python code run since (`lean_epoch` unchanged).
+    #[inline(always)]
+    unsafe fn lean_dict_next(&self, d: Obj, cursor: &Option<fast::DictCursor>, it: &mut Ssize) -> Option<(Obj, Obj)> {
+        if let Some(c) = cursor {
+            // SAFETY: caller.
+            return unsafe { c.next(it) };
+        }
+        let mut k: Obj = core::ptr::null_mut();
+        let mut v: Obj = core::ptr::null_mut();
+        // SAFETY: caller.
+        (unsafe { (self.a.dict_next)(d, it, &mut k, &mut v) } != 0).then_some((k, v))
+    }
+
     /// Encodes the exact dict `d` (alive, possibly borrowed) at `pos`, with
     /// at least `number::MAX_NUMBER_LEN` bytes of room; returns the position
     /// after it.
     #[inline(never)]
     fn lean_dict(&mut self, d: Obj, pos: usize) -> PyResult<usize> {
+        let a = self.a;
         // SAFETY: exact dict; GIL held.
-        if unsafe { (self.a.dict_size)(d) } == 0 {
+        let len = unsafe { if a.layout.has(LAYOUT_DICT) { fast::dict_len(&a.layout, d) } else { (a.dict_size)(d) } };
+        if len == 0 {
             // SAFETY: room made by the caller.
             unsafe { self.out.as_mut_ptr().add(pos).cast::<[u8; 2]>().write_unaligned(*b"{}") };
             return Ok(pos + 2);
@@ -353,14 +390,25 @@ impl<'a> Encoder<'a> {
         pos += 1;
         let mut first = true;
         let mut it: Ssize = 0;
+        // The table is read once, and again after any step that may have
+        // run Python code (all of them go through `own_ancestors`, which
+        // advances `lean_epoch`).
+        let mut epoch = self.lean_epoch;
+        // SAFETY: exact dict on a GIL build.
+        let mut cursor = unsafe { self.lean_cursor(d) };
         loop {
             self.lean_room(pos, DICT_W)?;
-            let mut k: Obj = core::ptr::null_mut();
-            let mut v: Obj = core::ptr::null_mut();
-            // SAFETY: exact dict; GIL held. Borrowed key and value.
-            if unsafe { (a.dict_next)(d, &mut it, &mut k, &mut v) } == 0 {
-                break;
+            if self.lean_epoch != epoch {
+                epoch = self.lean_epoch;
+                // SAFETY: as above.
+                cursor = unsafe { self.lean_cursor(d) };
             }
+            // SAFETY: exact dict on a GIL build; the cursor is current.
+            // Borrowed key and value.
+            let (k, v) = match unsafe { self.lean_dict_next(d, &cursor, &mut it) } {
+                Some(kv) => kv,
+                None => break,
+            };
             const K: usize = escape::MAX_SHORT_KEY_LEN;
             // SAFETY: `DICT_W` bytes of room at `pos` (just made).
             let kw: &mut [u8; K] = unsafe { self.lean_window(pos) };

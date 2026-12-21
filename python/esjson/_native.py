@@ -21,7 +21,7 @@ from ctypes import c_int, c_size_t, c_ssize_t, c_uint32, c_void_p, py_object
 
 __all__ = ["available", "load_error", "Signal"]
 
-ABI_VERSION = 11
+ABI_VERSION = 12
 FLAG_FREE_THREADED = 1
 FLAG_ADD_NOTES = 2
 FLAG_EMPTY_DICT_SHORTCUT = 4
@@ -184,7 +184,8 @@ _OBJECTS = [
 
 
 _LAYOUT_OFFSETS = ["var_size", "list_items", "tuple_items", "float_value", "str_length", "str_state",
-                   "str_ascii_data", "int_tag", "int_digit", "str_compact_data"]
+                   "str_ascii_data", "int_tag", "int_digit", "str_compact_data", "dict_used", "dict_keys",
+                   "dict_values", "dk_log2_index_bytes", "dk_kind", "dk_nentries", "dk_indices"]
 
 
 class _RawApi(ctypes.Structure):
@@ -257,6 +258,7 @@ LAYOUT_INT = 16      # compact int value (one 30-bit digit)
 LAYOUT_INT_TAG = 32  # int uses lv_tag (3.12+) instead of a signed ob_size
 LAYOUT_STR_KINDS = 64  # compact non-ASCII str: kind bits, inline UCS1/UCS2/UCS4 data
 LAYOUT_BYTES = 128   # PyBytesObject: ob_size (the result of dumpb is sized in place)
+LAYOUT_DICT = 256    # PyDictObject (GIL builds, 3.12+): ma_used, entries of combined tables
 
 
 def _probe_layout(ob_type_offset):
@@ -273,7 +275,9 @@ def _probe_layout(ob_type_offset):
     rd_u32 = lambda addr: ctypes.c_uint32.from_address(addr).value  # noqa: E731
     out = {"flags": 0, "var_size": 0, "list_items": 0, "tuple_items": 0, "float_value": 0, "str_length": 0,
            "str_state": 0, "str_ascii_mask": 0, "str_compact_mask": 0, "str_ascii_data": 0, "int_tag": 0,
-           "int_digit": 0, "str_compact_data": 0, "str_kind1_mask": 0, "str_kind2_mask": 0, "str_kind4_mask": 0}
+           "int_digit": 0, "str_compact_data": 0, "str_kind1_mask": 0, "str_kind2_mask": 0, "str_kind4_mask": 0,
+           "dict_used": 0, "dict_keys": 0, "dict_values": 0, "dk_log2_index_bytes": 0, "dk_kind": 0,
+           "dk_nentries": 0, "dk_indices": 0}
     size_off = ob_type_offset + P
     out["var_size"] = size_off
 
@@ -425,6 +429,69 @@ def _probe_layout(ob_type_offset):
         return True
 
     check(int_layout)
+
+    # dict (GIL builds of 3.12+, whose layout is the same up to 3.15):
+    # ma_used, ma_keys and ma_values after the header and a 64-bit tag; the
+    # keys object starts with dk_refcnt, the bytes dk_log2_size,
+    # dk_log2_index_bytes and dk_kind, dk_version, dk_usable, dk_nentries,
+    # and the index table, followed by the entries: (key, value) for
+    # str-only tables (kind 1), (hash, key, value) for general ones (kind
+    # 0). Only combined tables (ma_values NULL) are read in place. Verified
+    # with one- and two-byte indices (four- and eight-byte ones, from about
+    # 44,000 entries, follow the same rule; building such a sample would
+    # cost several milliseconds at every import).
+    def dict_layout():
+        if sys.version_info < (3, 12) or sysconfig.get_config_var("Py_GIL_DISABLED") or P != 8:
+            return False
+        used, keys_off, values_off = size_off, size_off + 2 * P, size_off + 3 * P
+        lg_ib, kind_off, nent_off, idx_off = 9, 10, 3 * P, 4 * P
+        rd_u8 = lambda addr: ctypes.c_uint8.from_address(addr).value  # noqa: E731
+        holes = {f"k{i}": i for i in range(40)}
+        for i in range(0, 40, 3):
+            del holes[f"k{i}"]
+        ints = dict.fromkeys(range(150))
+        del ints[7]
+        samples = [({"a": 1}, 1), ({"".join(["key", str(i)]): [i] for i in range(100)}, 1), (holes, 1),
+                   ({1: "x", 2.5: None, (1,): 0}, 0), (ints, 0), (dict.fromkeys(str(i) for i in range(400)), 1)]
+        for d, kind in samples:
+            if sys.getsizeof(d) < values_off + P or rd_ssize(id(d) + used) != len(d) or rd_ptr(id(d) + values_off):
+                return False
+            k = rd_ptr(id(d) + keys_off)
+            if rd_u8(k + kind_off) != kind:
+                return False
+            n, ib = rd_ssize(k + nent_off), rd_u8(k + lg_ib)
+            # Index bytes: 1 << dk_log2_size times 1, 2, 4 or 8.
+            slots = 1 << rd_u8(k + 8)
+            width = 1 if slots <= 0xFF else 2 if slots <= 0xFFFF else 4
+            if not len(d) <= n <= slots or 1 << ib != slots * width:
+                return False
+            esize, koff = (2 * P, 0) if kind == 1 else (3 * P, P)
+            entries = k + idx_off + (1 << ib)
+            items = list(d.items())
+            if n > 200:
+                # Large tables (no deleted entries): every 97th entry and
+                # the last, for a fast import.
+                if n != len(d) or any(
+                    (rd_ptr(entries + i * esize + koff), rd_ptr(entries + i * esize + koff + P))
+                    != (id(items[i][0]), id(items[i][1]))
+                    for i in [*range(0, n, 97), n - 1]
+                ):
+                    return False
+                continue
+            items = [(id(a), id(b)) for a, b in items]
+            got = []
+            for i in range(n):
+                v = rd_ptr(entries + i * esize + koff + P)
+                if v:
+                    got.append((rd_ptr(entries + i * esize + koff), v))
+            if got != items:
+                return False
+        out.update(dict_used=used, dict_keys=keys_off, dict_values=values_off, dk_log2_index_bytes=lg_ib,
+                   dk_kind=kind_off, dk_nentries=nent_off, dk_indices=idx_off)
+        out["flags"] |= LAYOUT_DICT
+        return True
+
+    check(dict_layout)
     return out
 
 

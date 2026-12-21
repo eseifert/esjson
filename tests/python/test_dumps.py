@@ -454,8 +454,12 @@ def test_dict_resized_during_dumps():
         o.a, o.b, o.c = 1, object(), 3
         return o.__dict__
 
-    for make in (lambda: {"a": 1, "b": object(), "c": 3}, lambda: {1: object(), "a": 2, "c": 3}, split):
+    for make in (lambda: {"a": 1, "b": object(), "c": 3}, lambda: {1: object(), "a": 2, "c": 3}, split,
+                 # From inside a nested value: the dict's entries are read in
+                 # place and must be read again after it.
+                 lambda: {"a": 1, "b": [{"x": [object()]}], "c": 3}, lambda: {"a": 1, "b": {"y": object()}, "c": 3}):
         assert run(esjson.dumps, make) == run(json.dumps, make)
+        assert run(esjson.dumpb, make) == ("ok", run(json.dumps, make)[1].encode())
 
 
 def test_dump_file():

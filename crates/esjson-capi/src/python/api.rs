@@ -22,7 +22,7 @@ pub type Obj = *mut PyObject;
 pub type Ssize = isize;
 
 /// Version of the table layout; bump on any change to [`RawApi`].
-pub const ABI_VERSION: u32 = 11;
+pub const ABI_VERSION: u32 = 12;
 
 /// Flag: free-threaded CPython build (no GIL); containers are snapshotted
 /// before iteration in `dumps`.
@@ -90,6 +90,13 @@ macro_rules! api_table {
             pub int_tag: Ssize,
             pub int_digit: Ssize,
             pub str_compact_data: Ssize,
+            pub dict_used: Ssize,
+            pub dict_keys: Ssize,
+            pub dict_values: Ssize,
+            pub dk_log2_index_bytes: Ssize,
+            pub dk_kind: Ssize,
+            pub dk_nentries: Ssize,
+            pub dk_indices: Ssize,
             /// `_PyBytes_Resize` and `PyUnicode_Resize`, or NULL: `dumps`
             /// writes large outputs directly into the result object.
             pub bytes_resize: Option<unsafe extern "C" fn(*mut Obj, Ssize) -> c_int>,

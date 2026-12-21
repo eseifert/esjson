@@ -22,6 +22,8 @@ pub const LAYOUT_INT_TAG: u32 = 32;
 pub const LAYOUT_STR_KINDS: u32 = 64;
 /// `ob_size` of `bytes` objects (at the verified `var_size` offset).
 pub const LAYOUT_BYTES: u32 = 128;
+/// `PyDictObject` and the entries of combined tables (GIL builds, 3.12+).
+pub const LAYOUT_DICT: u32 = 256;
 
 /// Verified field offsets (bytes from the object start).
 #[derive(Clone, Copy, Debug, Default)]
@@ -42,6 +44,13 @@ pub struct Layout {
     str_kind1_mask: u32,
     str_kind2_mask: u32,
     str_kind4_mask: u32,
+    dict_used: Ssize,
+    dict_keys: Ssize,
+    dict_values: Ssize,
+    dk_log2_index_bytes: Ssize,
+    dk_kind: Ssize,
+    dk_nentries: Ssize,
+    dk_indices: Ssize,
 }
 
 /// Offsets must be small, positive and aligned for the field they locate.
@@ -68,6 +77,13 @@ impl Layout {
             str_kind1_mask: raw.str_kind1_mask,
             str_kind2_mask: raw.str_kind2_mask,
             str_kind4_mask: raw.str_kind4_mask,
+            dict_used: raw.dict_used,
+            dict_keys: raw.dict_keys,
+            dict_values: raw.dict_values,
+            dk_log2_index_bytes: raw.dk_log2_index_bytes,
+            dk_kind: raw.dk_kind,
+            dk_nentries: raw.dk_nentries,
+            dk_indices: raw.dk_indices,
         };
         let p = core::mem::size_of::<usize>() as Ssize;
         // Defensive re-validation of what Python sent; drop anything odd.
@@ -101,6 +117,19 @@ impl Layout {
         }
         if !sane(l.int_tag, p) || !sane(l.int_digit, 4) {
             l.flags &= !(LAYOUT_INT | LAYOUT_INT_TAG);
+        }
+        // The keys object's fields are read relative to its start (from 0).
+        let small = |off: Ssize, align: Ssize| (0..=256).contains(&off) && off % align == 0;
+        if !sane(l.dict_used, p)
+            || !sane(l.dict_keys, p)
+            || !sane(l.dict_values, p)
+            || !small(l.dk_log2_index_bytes, 1)
+            || !small(l.dk_kind, 1)
+            || !small(l.dk_nentries, p)
+            || !small(l.dk_indices, p)
+            || p != 8
+        {
+            l.flags &= !LAYOUT_DICT;
         }
         l
     }
@@ -139,6 +168,85 @@ pub unsafe fn list_len(l: &Layout, o: Obj) -> Ssize {
 pub unsafe fn list_item(l: &Layout, o: Obj, i: Ssize) -> Obj {
     // SAFETY: verified ob_item offset; index in range.
     unsafe { *field::<*const Obj>(o, l.list_items).offset(i) }
+}
+
+/// Number of items of an exact dict (`LAYOUT_DICT`).
+///
+/// # Safety
+/// `o` is an exact dict; GIL held.
+#[inline(always)]
+pub unsafe fn dict_len(l: &Layout, o: Obj) -> Ssize {
+    // SAFETY: verified ma_used offset.
+    unsafe { field::<Ssize>(o, l.dict_used) }
+}
+
+/// The entries of an exact dict's combined table, read in place
+/// (`LAYOUT_DICT`): what `_PyDict_Next` reads at every call, read once.
+/// Valid while the dict cannot have changed, i.e. while no Python code has
+/// run since [`dict_cursor`] made it.
+#[derive(Clone, Copy, Debug)]
+pub struct DictCursor {
+    entries: *const u8,
+    n: Ssize,
+    size: usize,
+    key: usize,
+}
+
+/// A cursor over `o`'s entries, or None for a split table or an unknown
+/// kind of keys (then `PyDict_Next` is used).
+///
+/// # Safety
+/// `o` is an exact dict; GIL held (no concurrent mutation).
+#[inline(always)]
+pub unsafe fn dict_cursor(l: &Layout, o: Obj) -> Option<DictCursor> {
+    // SAFETY: verified offsets of ma_values and ma_keys; the keys object
+    // starts with the verified header fields, followed by the index table
+    // (1 << dk_log2_index_bytes bytes) and the entries.
+    unsafe {
+        if !field::<*const u8>(o, l.dict_values).is_null() {
+            return None;
+        }
+        let keys = field::<*const u8>(o, l.dict_keys);
+        // str-only tables hold (key, value), general ones (hash, key, value).
+        let (size, key) = match *keys.offset(l.dk_kind) {
+            1 => (16, 0),
+            0 => (24, 8),
+            _ => return None,
+        };
+        let ib = u32::from(*keys.offset(l.dk_log2_index_bytes));
+        if ib >= 48 {
+            return None;
+        }
+        let n = keys.offset(l.dk_nentries).cast::<Ssize>().read();
+        Some(DictCursor { entries: keys.offset(l.dk_indices).add(1usize << ib), n, size, key })
+    }
+}
+
+impl DictCursor {
+    /// `PyDict_Next`: the member at entry index `*pos` or later, skipping
+    /// deleted entries (NULL value), and `*pos` becomes the index after it;
+    /// None at the end.
+    ///
+    /// # Safety
+    /// The dict is alive and has not changed since the cursor was made.
+    #[inline(always)]
+    pub unsafe fn next(&self, pos: &mut Ssize) -> Option<(Obj, Obj)> {
+        let mut i = (*pos).max(0);
+        while i < self.n {
+            // SAFETY: entry `i < dk_nentries` of the table (unchanged).
+            let (k, v) = unsafe {
+                let e = self.entries.add(i as usize * self.size + self.key).cast::<Obj>();
+                (e.read(), e.add(1).read())
+            };
+            i += 1;
+            if !v.is_null() {
+                *pos = i;
+                return Some((k, v));
+            }
+        }
+        *pos = i;
+        None
+    }
 }
 
 /// Stores `item` (a stolen reference) at index `i` of a list created by

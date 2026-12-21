@@ -337,6 +337,8 @@ def test_fast_path_layouts_verified_and_switchable():
                 | n.LAYOUT_BYTES)
     if sys.version_info >= (3, 12):
         expected |= n.LAYOUT_INT_TAG
+        if not sysconfig.get_config_var("Py_GIL_DISABLED"):
+            expected |= n.LAYOUT_DICT
     assert layout["flags"] == expected, layout
     # Also with the debug allocator, which fills the padding of str's state
     # word with garbage (tests run under it to catch uses after free).

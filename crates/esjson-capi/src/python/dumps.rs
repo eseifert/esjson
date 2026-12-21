@@ -28,7 +28,9 @@ use esjson_core::{Buf, escape, number};
 use super::api::{
     FLAG_ADD_NOTES, FLAG_DICT_ITEMS_SNAPSHOT, FLAG_EMPTY_DICT_SHORTCUT, FLAG_FREE_THREADED, MAX_DEPTH, Obj, Ssize,
 };
-use super::fast::{self, LAYOUT_FLOAT, LAYOUT_INT, LAYOUT_LIST, LAYOUT_STR, LAYOUT_STR_KINDS, LAYOUT_TUPLE, StrView};
+use super::fast::{
+    self, LAYOUT_DICT, LAYOUT_FLOAT, LAYOUT_INT, LAYOUT_LIST, LAYOUT_STR, LAYOUT_STR_KINDS, LAYOUT_TUPLE, StrView,
+};
 use super::out::{Out, Target};
 use super::{
     Api, PyErrSet, PyRef, PyResult, RaiseCode, arg_i64, call, fast_args, guard, int, raise, str_data, type_of,
@@ -126,6 +128,8 @@ struct Encoder<'a> {
     /// Lean levels whose container (bit `i`) or key is an owned reference.
     lean_owned: u32,
     lean_owned_keys: u32,
+    /// Advanced by every lean step that may run Python code.
+    lean_epoch: u64,
 }
 
 /// The room function for the core's `try_` string writers: makes room for
@@ -1499,6 +1503,7 @@ pub(super) fn dumps_impl<'a>(
         lean_keys: [core::ptr::null_mut(); MARKER_SCAN],
         lean_owned: 0,
         lean_owned_keys: 0,
+        lean_epoch: 0,
     };
     // Start at a power of two: the writers reserve fixed-size windows (up to
     // 40 bytes), and growing an empty buffer to such an odd size first would
