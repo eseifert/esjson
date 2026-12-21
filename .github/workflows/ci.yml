@@ -133,6 +133,12 @@ jobs:
       - name: Same tests with the layout fast paths disabled
         run: python -m pytest tests/python -q
         env: { ESJSON_TEST_INSTALLED: "1", ESJSON_NO_FASTPATH: "1" }
+      - name: Same tests with CPython's debug allocator (uses of freed objects crash)
+        # Free-threaded builds: the str layout does not verify under it (its
+        # padding bits are filled with garbage), and the layout test expects it.
+        if: ${{ !endsWith(matrix.python, 't') }}
+        run: python -m pytest tests/python -q
+        env: { ESJSON_TEST_INSTALLED: "1", PYTHONMALLOC: debug }
       - name: Same tests without the native backend (stdlib fallback)
         run: python -m pytest tests/python -q
         env: { ESJSON_TEST_INSTALLED: "1", ESJSON_DISABLE_NATIVE: "1" }
