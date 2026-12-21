@@ -37,6 +37,8 @@ esjson's speed-up over `json` with the standard library's default options, lowes
 | `dumps()` → `str` | 2.3–12.2× | 2.3–10.7× |
 | `dumpb()` → `bytes` | 2.5–12.8× | 2.5–11.3× |
 
+All speed measurements combined into one number (the geometric mean of the speed-ups over `json`, decoding and encoding weighted equally; [method and table](docs/benchmarks.md#overall-score)): esjson 3.65× on the Ryzen and 3.51× on the Xeon, sixth of the 10 tools with a complete score, level with msgspec; ssrjson (5.45× / 5.28×), pyrjson, fastsimdjson, yjson and orjson are faster — and none of them produces the stdlib's output in all compatibility checks.
+
 ## Compatibility
 
 Each library is called through the standard library's API and passes a check only if it produces exactly what `json` produces; [all 21 checks below](#compatibility-in-detail).

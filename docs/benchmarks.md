@@ -164,6 +164,48 @@ esjson's speed-up over `json` and its rank among all benchmarked tools (1 = fast
 | serialize → `bytes` (`ensure_ascii=False`) | Ryzen 7 4800H | 3.7× · 7/8 | 4.2× · 7/8 | 12.7× · 7/8 | 6.6× · 7/8 | **3.0× · 1/8** | 7.4× · 7/8 |
 | serialize → `bytes` (`ensure_ascii=False`) | Xeon E5-2640 v4 | 3.7× · 7/8 | 4.3× · 7/8 | 11.3× · 7/8 | 6.5× · 7/8 | **2.5× · 1/8** | 7.4× · 7/8 |
 
+### Overall score
+
+All speed measurements of a run in one number per tool, generated with `bench/summarize.py --score`: the speed-up over `json` of every case (dataset and operation), combined by geometric means (as SPEC does: every case counts the same however long it takes, and the order does not depend on the baseline). **Decoding** is the geometric mean over all `loads(str)` and `loads(bytes)` cases; **encoding** over the datasets, each with the faster of the tool's outputs (`str` or `bytes`; esjson's `bytes` with `ensure_ascii=False`, like the other tools'); **overall** is the geometric mean of the two, so that both directions weigh the same however many operations a tool offers. Results that differ from the stdlib's (⚠) do not count, and a tool without a case (pysimdjson cannot encode; yyjson's decoded results differ) has no overall score. Bold: esjson and the best value of each column.
+
+The score measures speed only: of these tools, only esjson produces exactly what `json` produces in all [compatibility checks](../README.md#compatibility) (the others pass 1–17 of 21), and several write output that `json.dumps` would not (compact separators, no `\uXXXX` escapes). The weights are a choice too: each dataset counts the same, from the 159-byte `small.json` to the 5.9 MB `records.json`.
+
+Six datasets, both machines (the runs of the tables above, esjson at `d926805`):
+
+| rank | library | Ryzen 7 4800H: overall | decoding | encoding | Xeon E5-2640 v4: overall | decoding | encoding |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 1 | ssrjson | **5.45×** | 3.08× | 9.64× | **5.28×** | **3.04×** | 9.17× |
+| 2 | pyrjson | 5.09× | 2.59× | **10.04×** | 4.83× | 2.53× | **9.22×** |
+| 3 | fastsimdjson | 4.97× | **3.10×** | 7.98× | 4.74× | 2.97× | 7.54× |
+| 4 | yjson | 4.63× | 2.34× | 9.16× | 4.47× | 2.31× | 8.64× |
+| 5 | orjson | 4.15× | 2.25× | 7.64× | 4.01× | 2.22× | 7.25× |
+| 6 | **esjson** | 3.65× | 2.44× | 5.46× | 3.51× | 2.34× | 5.28× |
+| 7 | msgspec | 3.65× | 2.16× | 6.16× | 3.50× | 2.14× | 5.73× |
+| 8 | ujson | 1.70× | 1.59× | 1.82× | 1.69× | 1.53× | 1.86× |
+| 9 | rapidjson | 1.05× | 0.95× | 1.15× | 1.10× | 0.99× | 1.23× |
+| 10 | simplejson | 0.73× | 1.02× | 0.53× | 0.78× | 1.05× | 0.58× |
+|  | yyjson | – | 1.59× | 1.35× | – | 1.45× | 1.30× |
+|  | pysimdjson | – | 1.61× | – | – | 1.65× | – |
+
+The [size classes](#by-document-size) (15 documents from 9 B to 4 MiB, 8 of them below 4 KiB, so per-call costs weigh more), Zen 2, esjson at `c5e3864`:
+
+| rank | library | Ryzen 7 4800H: overall | decoding | encoding |
+|---:|---|---:|---:|---:|
+| 1 | yjson | **7.95×** | 4.28× | **14.77×** |
+| 2 | ssrjson | 7.83× | **4.62×** | 13.27× |
+| 3 | pyrjson | 7.73× | 4.29× | 13.92× |
+| 4 | fastsimdjson | 6.62× | 4.21× | 10.43× |
+| 5 | orjson | 6.31× | 3.61× | 11.03× |
+| 6 | msgspec | 5.98× | 3.86× | 9.27× |
+| 7 | **esjson** | 4.76× | 3.03× | 7.48× |
+| 8 | ujson | 2.24× | 1.95× | 2.57× |
+| 9 | yyjson | 1.68× | 1.42× | 1.98× |
+| 10 | rapidjson | 1.60× | 1.42× | 1.81× |
+| 11 | simplejson | 0.75× | 0.97× | 0.58× |
+|  | pysimdjson | – | 1.62× | – |
+
+esjson ranks sixth on the six datasets on both machines (level with msgspec) and seventh on the size classes: its decoding is in the middle of the fast tools (ahead of yjson, orjson and msgspec on the six datasets), its encoding the slowest of them (`dumpb()`). The changes since these runs (Żmij floats, borrowed references in `loads`, direct output, keyword arguments; see [Measured and kept](#planned-optimizations)) are not in them; a quick run of 9 tools on Zen 2 at `4b16755` (one process per case, not under the published conditions) scored esjson 4.00× overall (decoding 2.64×, encoding 6.07×), sixth, ahead of msgspec (3.68×), behind orjson (4.15×). Reaching the top three would take an encoder about 1.6× as fast.
+
 ### AMD Ryzen 7 4800H (Zen 2)
 
 **`loads(str)`** — MB/s of JSON text (small.json: time per call), speed-up vs `json`

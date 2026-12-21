@@ -5,6 +5,7 @@
     python bench/summarize.py --overview bench/results/<run1>.json bench/results/<run2>.json
     python bench/summarize.py --summary bench/results/<run1>.json bench/results/<run2>.json
     python bench/summarize.py --sizes bench/results/<run>.json
+    python bench/summarize.py --score bench/results/<run1>.json bench/results/<run2>.json
 
 Prints, per operation, throughput with the speed-up over the stdlib (``×``)
 and, separately, the peak memory per call. Rows are sorted by library name;
@@ -16,13 +17,16 @@ rank among all tools, per operation and dataset; ``--summary`` only the range
 of esjson's speed-up over all datasets, per operation and machine.
 ``--sizes`` prints, for a run over the document size classes (``bench/run.py
 --datasets sizes``), the time per call of every tool per size class and
-operation, and esjson's rank.
+operation, and esjson's rank. ``--score`` combines all speed measurements of
+a run into one overall score per tool (see `print_score`), one column group
+per run (machine).
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 
 from run import LABELS  # display names of variants that are not separate libraries
@@ -46,7 +50,11 @@ def main() -> None:
     ap.add_argument("--overview", action="store_true", help="speed-up and rank of esjson for several runs")
     ap.add_argument("--summary", action="store_true", help="range of esjson's speed-up for several runs")
     ap.add_argument("--sizes", action="store_true", help="time per call by document size class")
+    ap.add_argument("--score", action="store_true", help="one overall speed score per tool, for several runs")
     args = ap.parse_args()
+    if args.score:
+        print_score(args.results)
+        return
     if args.sizes:
         print_sizes(args.results[0], [x for x in args.libs.split(",") if x], args.ops.split(","))
         return
@@ -259,6 +267,66 @@ def print_sizes(path, wanted, ops):
             cell = f"{rk[0]}/{rk[1]} · {base['median_s'] / r['median_s']:.1f}×"
             cells.append(f"**{cell}**" if rk[0] <= 3 else cell)
         print(f"| {name(var)}: rank · vs `json` | " + " | ".join(cells) + " |")
+
+
+def geomean(xs):
+    return math.exp(sum(map(math.log, xs)) / len(xs)) if xs else None
+
+
+def scores(rows):
+    """{tool: (overall, decoding, encoding)} of one run (see `print_score`);
+    overall is None for a tool that misses a case."""
+
+    def t(lib, op, ds):
+        r = next((r for r in rows if r["lib"] == lib and r["op"] == op and r["dataset"] == ds), None)
+        return None if r is None or r.get("note") else r["median_s"]  # output differs from json: no score
+
+    dsets = sorted({r["dataset"] for r in rows})
+    out = {}
+    for lib in sorted({r["lib"] for r in rows} - {"json", "esjson-utf8"}):
+        dec = [t("json", op, d) / t(lib, op, d) for op in ("loads_str", "loads_bytes") for d in dsets
+               if t(lib, op, d) and t("json", op, d)]
+        enc = []
+        for d in dsets:
+            # The faster of the tool's outputs; esjson's bytes: ensure_ascii=False.
+            outs = [x for x in (t(lib, "dumps_str", d), t("esjson-utf8" if lib == "esjson" else lib, "dumps_bytes", d))
+                    if x]
+            if outs and t("json", "dumps_str", d):
+                enc.append(t("json", "dumps_str", d) / min(outs))
+        complete = len(dec) == 2 * len(dsets) and len(enc) == len(dsets)
+        d, e = geomean(dec), geomean(enc)
+        out[lib] = (geomean([d, e]) if complete else None, d, e)
+    return out
+
+
+def print_score(paths):
+    """One overall speed score per tool: the speed-up over `json` of every
+    case (dataset and operation), combined by geometric means — decoding over
+    all `loads(str)` and `loads(bytes)` cases, encoding over the datasets
+    (per dataset the faster of the tool's outputs, `str` or `bytes`; esjson's
+    `bytes` with `ensure_ascii=False`), overall of the two, so that both
+    directions weigh the same however many operations a tool offers. Results
+    that differ from the stdlib's (⚠) do not count; a tool without a case
+    (e.g. one that cannot encode) has no overall score. Sorted by the first
+    run's overall score; bold: esjson and the best value of each column."""
+    runs = []
+    for path in paths:
+        data = json.load(open(path))
+        runs.append((machine(data["environment"]), scores([r for r in data["results"] if "median_s" in r])))
+    libs = sorted(set().union(*(s for _, s in runs)), key=lambda lib: -(runs[0][1].get(lib, (None,))[0] or 0))
+    head = "| rank | library | " + " | ".join(f"{m}: overall | decoding | encoding" for m, _ in runs) + " |"
+    print(head)
+    print("|---:|---|" + "---:|---:|---:|" * len(runs))
+    best = [[max((v[i] for v in s.values() if v[i]), default=None) for i in range(3)] for _, s in runs]
+    rank = 0
+    for lib in libs:
+        first = runs[0][1].get(lib, (None,))[0]
+        rank += first is not None
+        cells = []
+        for (_, s), b in zip(runs, best, strict=True):
+            v = s.get(lib, (None, None, None))
+            cells += [bold(f"{x:.2f}×", x == b[i]) if x else "–" for i, x in enumerate(v)]
+        print(f"| {rank if first else ''} | {name(lib)} | " + " | ".join(cells) + " |")
 
 
 def print_ranks(rows, ops):

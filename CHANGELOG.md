@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- `bench/summarize.py --score`: one overall speed score per tool (geometric mean of speed-ups over `json`); table in docs/benchmarks.md.
+- Benchmarks by document size, 16 B to 4 MiB (`bench/run.py --datasets sizes`, `bench/summarize.py --sizes`).
+
 ### Changed
 
 - `loads` finds and looks up short keys with a few word operations: `small.json` 16%, `citm_catalog.json` 8–10%, `records.json` 6–11% faster.
