@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import sysconfig
 
 import pytest
 
@@ -337,6 +338,13 @@ def test_fast_path_layouts_verified_and_switchable():
     if sys.version_info >= (3, 12):
         expected |= n.LAYOUT_INT_TAG
     assert layout["flags"] == expected, layout
+    # Also with the debug allocator, which fills the padding of str's state
+    # word with garbage (tests run under it to catch uses after free).
+    if not sysconfig.get_config_var("Py_GIL_DISABLED"):
+        code = "from esjson import _native as n; print(n._probe_layout(n._ob_type_offset())['flags'])"
+        env = dict(os.environ, PYTHONMALLOC="debug", PYTHONPATH=os.pathsep.join(sys.path))
+        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, check=True)
+        assert int(out.stdout) == expected
     # ESJSON_NO_FASTPATH=1 disables them (the test-suite runs both ways in CI).
     code = "import esjson; print(esjson.dumps({'a': [1, 2.5, 'x', (None,)]}), esjson.loads('[\"ab\", [1]]'))"
     env = dict(os.environ, ESJSON_NO_FASTPATH="1", PYTHONPATH=os.pathsep.join(sys.path))

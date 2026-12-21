@@ -326,9 +326,15 @@ def _probe_layout(ob_type_offset):
                 return True
         return False
 
+    # The flags (interned, kind, compact, ascii, and ready or
+    # statically_allocated) are the state word's low eight bits, or the low
+    # 16 on free-threaded builds, where `interned` is a byte of its own; the
+    # rest is padding that CPython leaves uninitialized.
+    flag_bits = 0xFFFF if sysconfig.get_config_var("Py_GIL_DISABLED") else 0xFF
+
     def str_state(st_off):
-        states_a = [rd_u32(id(t) + st_off) for t in ascii]
-        states_o = [rd_u32(id(t) + st_off) for t in other]
+        states_a = [rd_u32(id(t) + st_off) & flag_bits for t in ascii]
+        states_o = [rd_u32(id(t) + st_off) & flag_bits for t in other]
         all_and = and_a = 0xFFFFFFFF
         or_o = 0
         for st in states_a + states_o:
@@ -364,7 +370,7 @@ def _probe_layout(ob_type_offset):
         ucs2 = ["".join(["\u20ac", str(i)]) * (i + 1) for i in range(6)] + ["".join(["\u0100", "\uffff"])]
         ucs4 = ["".join(["\U0001F600", str(i)]) * (i + 1) for i in range(6)] + ["".join(["\U0010FFFF", "a"])]
         def st(t):
-            return rd_u32(id(t) + out["str_state"])
+            return rd_u32(id(t) + out["str_state"]) & flag_bits
         def only(group, others):
             m = 0xFFFFFFFF
             for t in group:
