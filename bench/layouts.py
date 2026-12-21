@@ -105,6 +105,11 @@ def build(args) -> int:
                         os.path.join(tmp, "target", "release", "libesjson.so"),
                         os.path.join(args.out, f"{name}-{seed}.so"),
                     )
+                # The version's own Python package: it must match the
+                # library's ABI version, which may change between versions.
+                shutil.copytree(os.path.join(src, "python", "esjson"),
+                                os.path.join(args.out, f"{name}-python", "esjson"), dirs_exist_ok=True,
+                                ignore=shutil.ignore_patterns("__pycache__", "*.so", "*.dylib", "*.dll"))
             finally:
                 if rev != WORKTREE:
                     run(["git", "-C", ROOT, "worktree", "remove", "--force", src])
@@ -170,6 +175,9 @@ def measure(args) -> int:
             for v in versions:
                 lib = os.path.join(os.path.abspath(args.dir), f"{v}-{seed}.so")
                 cmd = pin + [sys.executable, os.path.abspath(__file__), "loop", lib, op, ds, str(n)]
+                pkg = os.path.join(os.path.abspath(args.dir), f"{v}-python")
+                if os.path.isdir(pkg):  # else (older directories) this checkout's package
+                    cmd += ["--python-dir", pkg]
                 c = perf_counts(cmd, args.repeat)
                 # Subtract nothing: interpreter start-up is the same for all
                 # versions and small against n calls.
