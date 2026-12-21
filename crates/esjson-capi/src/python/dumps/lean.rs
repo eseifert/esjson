@@ -187,9 +187,8 @@ impl<'a> Encoder<'a> {
     #[inline(always)]
     fn lean_push(&mut self, o: Obj, idx: usize) -> PyResult<u64> {
         let filter = self.lean_filter;
-        // A bit chosen by the address's middle bits (objects are 16-byte
-        // aligned; a multiplicative hash spreads neighbouring objects).
-        let bit = 1u64 << ((o as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 58);
+        // A bit chosen by a hash of the address.
+        let bit = 1u64 << (addr_hash(o) % 64);
         if filter & bit != 0 && self.flag(D_CHECK_CIRCULAR) && self.markers[..idx].contains(&(o as usize)) {
             return Err(self.lean_circular());
         }
@@ -216,6 +215,8 @@ impl<'a> Encoder<'a> {
         let bit = 1u32 << idx;
         if self.lean_owned & bit != 0 {
             self.lean_owned &= !bit;
+            // Objects may be freed (and others made by finalizers).
+            self.lean_epoch = self.lean_epoch.wrapping_add(1);
             // SAFETY: the reference taken by `own_ancestors`; the ancestors
             // are owned too, should Python code run.
             unsafe { (self.a.decref)(o) };
@@ -228,6 +229,8 @@ impl<'a> Encoder<'a> {
         let bit = 1u32 << idx;
         if self.lean_owned_keys & bit != 0 {
             self.lean_owned_keys &= !bit;
+            // The key may be freed.
+            self.lean_epoch = self.lean_epoch.wrapping_add(1);
             // SAFETY: the reference taken by `own_ancestors` (an exact str).
             unsafe { (self.a.decref)(self.lean_keys[idx]) };
         }
@@ -418,6 +421,15 @@ impl<'a> Encoder<'a> {
         pos = pos.wrapping_add(1);
         let mut first = true;
         let mut it: Ssize = 0;
+        // Keys are cached from the 8th dict of a call on (small documents
+        // would only pay for it); without memory, the keys are written
+        // without it (tried again 8 dicts later).
+        if self.key_cache.is_none() {
+            self.dict_count = self.dict_count.wrapping_add(1);
+            if self.dict_count % 8 == 0 {
+                self.key_cache = KeyCache::new();
+            }
+        }
         // The table is read once, and again after any step that may have
         // run Python code (all of them go through `own_ancestors`, which
         // advances `lean_epoch`).
@@ -438,18 +450,29 @@ impl<'a> Encoder<'a> {
                 None => break,
             };
             const K: usize = escape::MAX_SHORT_KEY_LEN;
-            // SAFETY: `DICT_W` bytes of room at `pos` (just made).
-            let kw: &mut [u8; K] = unsafe { self.lean_window(pos) };
-            // SAFETY: live object.
-            let short = if unsafe { type_of(a, k) } == a.str_type {
-                // SAFETY: exact str, kept alive by the dict; no Python code
-                // runs while its bytes are used.
-                match unsafe { fast::ascii_str(l, k) } {
-                    Some(b) => escape::format_short_key(kw, &seps, first, b, ascii),
-                    None => None,
+            // SAFETY: `DICT_W` bytes of room at `pos` (just made); the
+            // window is the output buffer's spare capacity, which nothing
+            // used below (the key cache, the epoch) shares.
+            let kw: &mut [u8; K] = unsafe { zeroed_window(self.out.as_mut_ptr().add(pos)) };
+            let short = match self.key_cache.as_ref() {
+                Some(c) if c.hit(k, self.lean_epoch) => Some(c.write(kw, &seps, first, k)),
+                _ => {
+                    // SAFETY: live object.
+                    let short = if unsafe { type_of(a, k) } == a.str_type {
+                        // SAFETY: exact str, kept alive by the dict; no
+                        // Python code runs while its bytes are used.
+                        match unsafe { fast::ascii_str(l, k) } {
+                            Some(b) => escape::format_short_key(kw, &seps, first, b, ascii),
+                            None => None,
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(n) = short {
+                        self.key_cache_insert(k, &kw[..n], first, &seps);
+                    }
+                    short
                 }
-            } else {
-                None
             };
             pos = match short {
                 Some(klen) => pos.wrapping_add(klen),
@@ -532,5 +555,103 @@ impl<'a> Encoder<'a> {
             self.member(d, k, v)?;
         }
         Ok((self.out.len(), written))
+    }
+}
+
+/// A hash of an object's address: objects of one size lie at multiples of
+/// that size, so the address is multiplied and the high bits folded into the
+/// low ones (a multiplication alone, taking the top bits, repeated every
+/// three objects of 48 bytes).
+#[inline(always)]
+fn addr_hash(o: Obj) -> u64 {
+    let x = ((o as u64) >> 4).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    x ^ (x >> 29)
+}
+
+/// A zeroed window of `N` bytes at `p`.
+///
+/// # Safety
+/// `p` points to `N` writable bytes that nothing else refers to while the
+/// window is used.
+#[inline(always)]
+unsafe fn zeroed_window<'w, const N: usize>(p: *mut u8) -> &'w mut [u8; N] {
+    // SAFETY: caller; zeroed before the reference is made.
+    unsafe {
+        p.write_bytes(0, N);
+        &mut *p.cast::<[u8; N]>()
+    }
+}
+
+/// Per-call cache of the written form (`"key": ` without the separator
+/// before it) of short ASCII `str` keys, by object address. An entry is used
+/// only in the epoch (`lean_epoch`) it was made in: no object can be freed
+/// or made within an epoch (every step that may run Python code, and every
+/// release by the lean encoder, starts a new one), so an address of that
+/// epoch still names the same, unchanged (immutable) `str`.
+pub(super) struct KeyCache {
+    /// `KEY_SLOTS` slots.
+    slots: Vec<KeySlot>,
+}
+
+const KEY_SLOTS: usize = 128;
+
+#[derive(Clone, Copy)]
+struct KeySlot {
+    key: usize,
+    epoch: u64,
+    len: u8,
+    text: [u8; KEY_TEXT],
+}
+
+/// `"` key (at most 32 bytes) `"` and a key separator of up to two bytes.
+const KEY_TEXT: usize = 36;
+
+impl KeyCache {
+    /// None if the memory cannot be had (then keys are written without it).
+    fn new() -> Option<KeyCache> {
+        let mut slots = Vec::new();
+        slots.try_reserve_exact(KEY_SLOTS).ok()?;
+        slots.resize(KEY_SLOTS, KeySlot { key: 0, epoch: 0, len: 0, text: [0; KEY_TEXT] });
+        Some(KeyCache { slots })
+    }
+
+    #[inline(always)]
+    fn slot(k: Obj) -> usize {
+        addr_hash(k) as usize % KEY_SLOTS
+    }
+
+    #[inline(always)]
+    fn hit(&self, k: Obj, epoch: u64) -> bool {
+        let s = &self.slots[Self::slot(k)];
+        s.key == k as usize && s.epoch == epoch
+    }
+
+    /// Writes the cached key `k` (a hit) like `format_short_key`.
+    #[inline(always)]
+    fn write(&self, w: &mut [u8; escape::MAX_SHORT_KEY_LEN], seps: &escape::ShortSeps, first: bool, k: Obj) -> usize {
+        let s = &self.slots[Self::slot(k)];
+        let (sep, sep_len) = seps.item();
+        w[..2].copy_from_slice(&sep);
+        let p = if first { 0 } else { sep_len };
+        let Some(dst) = w[p..].first_chunk_mut::<KEY_TEXT>() else { unreachable!() };
+        *dst = s.text;
+        p + usize::from(s.len)
+    }
+}
+
+impl Encoder<'_> {
+    /// Records the written key `k` (`text`, which starts with the item
+    /// separator unless `first`) if there is a cache.
+    #[inline(always)]
+    fn key_cache_insert(&mut self, k: Obj, text: &[u8], first: bool, seps: &escape::ShortSeps) {
+        let epoch = self.lean_epoch;
+        let Some(c) = self.key_cache.as_mut() else { return };
+        let skip = if first { 0 } else { seps.item().1 };
+        let t = &text[skip..];
+        let s = &mut c.slots[KeyCache::slot(k)];
+        s.key = k as usize;
+        s.epoch = epoch;
+        s.len = t.len() as u8;
+        s.text[..t.len()].copy_from_slice(t);
     }
 }

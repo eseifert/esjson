@@ -462,6 +462,38 @@ def test_nested_errors_and_keys(check_dumps):
     check_dumps([[[n]]], default=lambda o: [[o]])
 
 
+def test_written_keys_are_never_confused():
+    # Written keys are cached by object address within one call, from the
+    # 8th dict on (dumps/lean.rs). default() frees keys that were already
+    # written and makes new ones of the same size, which the allocator puts
+    # at the freed addresses: they must not be taken for the old ones. Also
+    # more keys than slots.
+    def run(dumps, **kw):
+        rows = [{"".join(["a", str(i % 7), str(j).zfill(2)]): j for j in range(40)} for i in range(200)]
+
+        class Hook:
+            pass
+
+        def evil(o):
+            for r in rows[:100]:
+                r.clear()  # frees their (written) keys
+            for r in rows[101:]:
+                items = list(r.values())
+                r.clear()
+                for j, v in enumerate(items):
+                    r["".join(["b", str(j % 7), str(j).zfill(2)])] = v
+            return None
+
+        rows.insert(100, {"hook": Hook()})
+        return outcome(dumps, rows, default=evil, **kw)
+
+    for kw in ({}, {"separators": (",", ":")}, {"ensure_ascii": False}):
+        expected = run(json.dumps, **kw)
+        assert expected[0] == "ok"
+        assert run(esjson.dumps, **kw) == expected
+        assert run(esjson.dumpb, **kw) == ("ok", expected[1].encode())
+
+
 def test_dict_resized_during_dumps():
     # default() resizes the dict being encoded (a new keys object) or makes a
     # split table combined: the result matches the stdlib, which iterates
