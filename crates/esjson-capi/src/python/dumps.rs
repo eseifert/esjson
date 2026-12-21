@@ -1523,7 +1523,7 @@ pub(super) fn dumps_impl<'a>(
                 // SAFETY: True is a valid object.
                 unsafe { PyRef::borrowed(a, a.true_) }
             });
-            (r, enc.out.finish(true, false).1)
+            (r, enc.out.into_buffer())
         }
         Ok(()) => {
             // ensure_ascii escapes everything else, but the indentation and
@@ -1534,7 +1534,7 @@ pub(super) fn dumps_impl<'a>(
                 && key_sep.is_ascii();
             enc.out.finish(ascii, enc.surrogates)
         }
-        Err(e) => (Err(e), enc.out.finish(true, false).1),
+        Err(e) => (Err(e), enc.out.into_buffer()),
     };
     if buffer.capacity() <= KEEP_BUFFER {
         buffer.clear();

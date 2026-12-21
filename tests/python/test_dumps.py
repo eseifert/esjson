@@ -408,6 +408,21 @@ def test_nested_containers_lose_their_owners():
     assert run_error(esjson.dumps) == run_error(json.dumps)
 
 
+def test_error_after_lone_surrogate(check_dumps):
+    # An error after a lone surrogate was written raw (ensure_ascii=False):
+    # the partial output was decoded as UTF-8 to be discarded, and the
+    # UnicodeDecodeError replaced the error (a SystemError, without the
+    # layout fast paths or in dump()).
+    class Unknown:
+        pass
+
+    for doc in ({"\ud800x": Unknown()}, ["\udfff", Unknown()], {"a": ["\ud800", {"b": float("nan")}]}):
+        for kw in ({"ensure_ascii": False}, {"ensure_ascii": False, "allow_nan": False}, {"ensure_ascii": False, "indent": 1}):
+            check_dumps(doc, **kw)
+            exp = outcome(json.dump, doc, io.StringIO(), **kw)
+            assert outcome(esjson.dump, doc, io.StringIO(), **kw) == exp
+
+
 def test_nested_errors_and_keys(check_dumps):
     # Errors at every depth of nested dicts and lists (notes with keys and
     # indexes), keys that take the general path (not str, long, escapes,

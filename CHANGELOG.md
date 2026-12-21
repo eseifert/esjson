@@ -24,6 +24,10 @@ All notable changes to this project are documented here. The format follows [Kee
 - `dumps`/`dumpb` check nested containers for cycles through a filter and keep less state per container: `records.json` 5%, `canada.json` 3% faster.
 - `dumps`/`dumpb` read ints below 2⁶⁰ in place (before: below 2³⁰): `records.json` 13%, `citm_catalog.json` 5% faster.
 
+### Fixed
+
+- `dumps`/`dumpb` with `ensure_ascii=False`: an error after a lone surrogate raised `SystemError` instead of the error (without the layout fast paths).
+
 ## [0.3.0] - 2026-12-14
 
 ### Added

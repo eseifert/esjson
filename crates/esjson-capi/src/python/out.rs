@@ -241,6 +241,14 @@ impl<'a> Out<'a> {
     /// The finished output as the result object: `bytes`, or a `str` from
     /// the bytes, which are ASCII if `ascii` (`ensure_ascii`), else UTF-8
     /// (WTF-8 with `surrogates`). Returns the recycled `Vec` as well.
+    /// The recycled `Vec` back, the output discarded: after an error, or
+    /// after `dump()` has handed out everything. No result object is made,
+    /// so nothing can replace a pending exception (decoding a partial
+    /// output with lone surrogates as UTF-8 failed and did).
+    pub(super) fn into_buffer(mut self) -> Vec<u8> {
+        core::mem::take(&mut self.vec)
+    }
+
     pub(super) fn finish(mut self, ascii: bool, surrogates: bool) -> (PyResult<PyRef>, Vec<u8>) {
         let a = self.a;
         let result = (|| {
