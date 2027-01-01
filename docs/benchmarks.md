@@ -138,12 +138,12 @@ perf report --no-children
 
 ## Results
 
-Runs of 2026-12-14 on two machines, both with CPython 3.14.10, governor `performance` on all CPUs and a fixed clock, workers pinned to one core, **fresh inputs** for every call, and 3 processes × 5 samples per case with the libraries taking turns. esjson at commit `d926805` (after 0.2.0; the changes since 0.2.0 are listed under [Measured and kept](#planned-optimizations)). Competitor versions as pinned in `bench/requirements.txt`; tables generated with `bench/summarize.py`.
+Runs of 2027-01-01 on two machines, both with CPython 3.14.10, governor `performance` on all CPUs and a fixed clock, workers pinned to one core, **fresh inputs** for every call, and 3 processes × 5 samples per case with the libraries taking turns. esjson at commit `04b97fc` (the development version after 0.3.0, not yet released; the changes are listed under [Measured and kept](#planned-optimizations)). Competitor versions as pinned in `bench/requirements.txt`; tables generated with `bench/summarize.py`.
 
 | machine | conditions | Rust | report |
 |---|---|---|---|
-| AMD Ryzen 7 4800H (Zen 2, laptop) | AC power, boost off (steady 2.9 GHz), workers on CPU 5, light desktop load (load average 1–2) | rustc 1.100.1 | [`…ryzen7-4800h…d926805-fresh.md`](../bench/results/2026-12-14-ryzen7-4800h-cpython3.14-d926805-fresh.md) |
-| Intel Xeon E5-2640 v4 (Broadwell, server) | Turbo Boost off (steady 2.4 GHz), workers on CPU 4 of socket 0 with its second hardware thread idle, otherwise idle | rustc 1.99.1 | [`…xeon-e5-2640v4…d926805-fresh.md`](../bench/results/2026-12-14-xeon-e5-2640v4-cpython3.14-d926805-fresh.md) |
+| AMD Ryzen 7 4800H (Zen 2, laptop) | AC power, boost off (steady 2.9 GHz), workers on CPU 5, light desktop load (load average 1.7 on average, at most 2.4) | rustc 1.100.1 | [`…ryzen7-4800h…04b97fc-fresh.md`](../bench/results/2027-01-01-ryzen7-4800h-cpython3.14-04b97fc-fresh.md) |
+| Intel Xeon E5-2640 v4 (Broadwell, server) | Turbo Boost off (steady 2.4 GHz), workers on CPU 4 of socket 0 with its second hardware thread idle, otherwise idle | rustc 1.99.1 | [`…xeon-e5-2640v4…04b97fc-fresh.md`](../bench/results/2027-01-01-xeon-e5-2640v4-cpython3.14-04b97fc-fresh.md) |
 
 Raw data is in the `.json` next to each report. ⚠ marks a library whose result differs from the stdlib's. In the throughput and memory tables, rows are sorted by library name, and esjson's name and the best value of each column (fastest or least memory, among results identical to the stdlib's) are bold. The encoding tables have two esjson rows: the same library with the stdlib's default `ensure_ascii=True` and with `ensure_ascii=False` (see [What is measured](#what-is-measured)).
 
@@ -155,14 +155,14 @@ esjson's speed-up over `json` and its rank among all benchmarked tools (1 = fast
 
 | operation | machine | twitter | citm_catalog | canada | records | unicode | small |
 |---|---|---:|---:|---:|---:|---:|---:|
-| `loads(str)` | Ryzen 7 4800H | 1.9× · 6/13 | **2.0× · 2/13** | 4.1× · 4/13 | 2.1× · 6/13 | **1.7× · 2/13** | 2.6× · 7/13 |
-| `loads(str)` | Xeon E5-2640 v4 | 1.8× · 6/13 | **2.2× · 2/13** | 3.8× · 7/13 | 2.0× · 6/13 | **1.8× · 2/13** | 2.4× · 7/13 |
-| `loads(bytes)` | Ryzen 7 4800H | 2.9× · 7/13 | 2.8× · 6/13 | 4.1× · 5/13 | 2.1× · 6/13 | 1.4× · 7/13 | 3.1× · 7/13 |
-| `loads(bytes)` | Xeon E5-2640 v4 | 2.5× · 6/13 | 2.8× · 6/13 | 3.9× · 7/13 | 2.0× · 6/13 | 1.3× · 6/13 | 2.9× · 7/13 |
-| `dumps()` → `str` | Ryzen 7 4800H | **3.7× · 3/9** | **4.1× · 3/9** | 12.2× · 4/9 | 5.9× · 4/9 | 2.3× · 4/9 | **8.2× · 3/9** |
-| `dumps()` → `str` | Xeon E5-2640 v4 | **3.8× · 2/9** | **4.2× · 3/9** | 10.7× · 4/9 | 6.0× · 4/9 | 2.3× · 4/9 | **8.2× · 3/9** |
-| serialize → `bytes` (`ensure_ascii=False`) | Ryzen 7 4800H | 3.7× · 7/8 | 4.2× · 7/8 | 12.7× · 7/8 | 6.6× · 7/8 | **3.0× · 1/8** | 7.4× · 7/8 |
-| serialize → `bytes` (`ensure_ascii=False`) | Xeon E5-2640 v4 | 3.7× · 7/8 | 4.3× · 7/8 | 11.3× · 7/8 | 6.5× · 7/8 | **2.5× · 1/8** | 7.4× · 7/8 |
+| `loads(str)` | Ryzen 7 4800H | 2.2× · 4/13 | **2.2× · 2/13** | 3.8× · 7/13 | **2.2× · 2/13** | **2.0× · 2/13** | 3.0× · 7/13 |
+| `loads(str)` | Xeon E5-2640 v4 | 2.0× · 5/13 | **2.2× · 2/13** | 3.8× · 7/13 | 2.2× · 6/13 | **2.0× · 2/13** | 2.7× · 7/13 |
+| `loads(bytes)` | Ryzen 7 4800H | 3.2× · 6/13 | **3.1× · 2/13** | 3.9× · 7/13 | **2.2× · 2/13** | 1.5× · 5/13 | 3.7× · 7/13 |
+| `loads(bytes)` | Xeon E5-2640 v4 | 2.6× · 6/13 | **3.1× · 3/13** | 3.8× · 7/13 | 2.2× · 6/13 | 1.4× · 5/13 | 3.6× · 7/13 |
+| `dumps()` → `str` | Ryzen 7 4800H | **5.3× · 2/9** | **7.5× · 3/9** | **16.9× · 3/9** | **10.4× · 2/9** | **3.2× · 3/9** | **10.4× · 3/9** |
+| `dumps()` → `str` | Xeon E5-2640 v4 | **5.3× · 2/9** | **7.2× · 1/9** | **14.3× · 3/9** | **9.8× · 2/9** | **2.9× · 3/9** | **10.5× · 3/9** |
+| serialize → `bytes` (`ensure_ascii=False`) | Ryzen 7 4800H | 4.9× · 6/8 | 7.3× · 6/8 | 17.0× · 6/8 | 10.5× · 4/8 | **3.1× · 1/8** | 10.4× · 5/8 |
+| serialize → `bytes` (`ensure_ascii=False`) | Xeon E5-2640 v4 | 4.7× · 6/8 | 7.3× · 5/8 | 14.3× · 6/8 | 10.2× · 4/8 | **2.4× · 1/8** | 10.8× · 5/8 |
 
 ### Overall score
 
@@ -170,22 +170,22 @@ All speed measurements of a run in one number per tool, generated with `bench/su
 
 The score measures speed only: of these tools, only esjson produces exactly what `json` produces in all [compatibility checks](../README.md#compatibility) (the others pass 1–17 of 21), and several write output that `json.dumps` would not (compact separators, no `\uXXXX` escapes). The weights are a choice too: each dataset counts the same, from the 159-byte `small.json` to the 5.9 MB `records.json`.
 
-Six datasets, both machines (the runs of the tables above, esjson at `d926805`):
+Six datasets, both machines (the runs of the tables above, esjson at `04b97fc`):
 
 | rank | library | Ryzen 7 4800H: overall | decoding | encoding | Xeon E5-2640 v4: overall | decoding | encoding |
 |---:|---|---:|---:|---:|---:|---:|---:|
-| 1 | ssrjson | **5.45×** | 3.08× | 9.64× | **5.28×** | **3.04×** | 9.17× |
-| 2 | pyrjson | 5.09× | 2.59× | **10.04×** | 4.83× | 2.53× | **9.22×** |
-| 3 | fastsimdjson | 4.97× | **3.10×** | 7.98× | 4.74× | 2.97× | 7.54× |
-| 4 | yjson | 4.63× | 2.34× | 9.16× | 4.47× | 2.31× | 8.64× |
-| 5 | orjson | 4.15× | 2.25× | 7.64× | 4.01× | 2.22× | 7.25× |
-| 6 | **esjson** | 3.65× | 2.44× | 5.46× | 3.51× | 2.34× | 5.28× |
-| 7 | msgspec | 3.65× | 2.16× | 6.16× | 3.50× | 2.14× | 5.73× |
-| 8 | ujson | 1.70× | 1.59× | 1.82× | 1.69× | 1.53× | 1.86× |
-| 9 | rapidjson | 1.05× | 0.95× | 1.15× | 1.10× | 0.99× | 1.23× |
-| 10 | simplejson | 0.73× | 1.02× | 0.53× | 0.78× | 1.05× | 0.58× |
-|  | yyjson | – | 1.59× | 1.35× | – | 1.45× | 1.30× |
-|  | pysimdjson | – | 1.61× | – | – | 1.65× | – |
+| 1 | ssrjson | **5.45×** | **3.07×** | 9.67× | **5.31×** | **3.01×** | 9.39× |
+| 2 | pyrjson | 5.05× | 2.53× | **10.06×** | 4.89× | 2.54× | **9.40×** |
+| 3 | fastsimdjson | 4.95× | 3.07× | 8.00× | 4.79× | 2.96× | 7.74× |
+| 4 | yjson | 4.62× | 2.34× | 9.14× | 4.50× | 2.30× | 8.78× |
+| 5 | **esjson** | 4.54× | 2.64× | 7.83× | 4.33× | 2.53× | 7.42× |
+| 6 | orjson | 4.14× | 2.25× | 7.62× | 4.04× | 2.22× | 7.38× |
+| 7 | msgspec | 3.66× | 2.15× | 6.25× | 3.52× | 2.12× | 5.84× |
+| 8 | ujson | 1.71× | 1.58× | 1.85× | 1.69× | 1.51× | 1.90× |
+| 9 | rapidjson | 1.05× | 0.95× | 1.17× | 1.12× | 1.00× | 1.26× |
+| 10 | simplejson | 0.74× | 1.03× | 0.53× | 0.78× | 1.04× | 0.58× |
+|  | yyjson | – | 1.57× | 1.36× | – | 1.47× | 1.35× |
+|  | pysimdjson | – | 1.60× | – | – | 1.64× | – |
 
 The [size classes](#by-document-size) (15 documents from 9 B to 4 MiB, 8 of them below 4 KiB, so per-call costs weigh more), Zen 2, esjson at `c5e3864`:
 
@@ -212,200 +212,200 @@ esjson ranks sixth on the six datasets on both machines (level with msgspec) and
 
 | library | twitter | citm_catalog | canada | records | unicode | small |
 |---|---:|---:|---:|---:|---:|---:|
-| **esjson** | 220 (1.9×) | 257 (2.0×) | 148 (4.1×) | 107 (2.1×) | 438 (1.7×) | 1,790 ns (2.6×) |
-| fastsimdjson | 270 (2.3×) | 255 (2.0×) | **183 (5.1×)** | **180 (3.4×)** | 138 (0.5×) | 1,066 ns (4.3×) |
-| json | 118 (1.0×) | 127 (1.0×) | 36 (1.0×) | 52 (1.0×) | 252 (1.0×) | 4,601 ns (1.0×) |
-| msgspec | 198 (1.7×) | 184 (1.5×) | 127 (3.5×) | 113 (2.2×) | 102 (0.4×) | 1,206 ns (3.8×) |
-| orjson | 241 (2.1×) | 226 (1.8×) | 148 (4.1×) | 97 (1.9×) | 89 (0.4×) | 1,263 ns (3.6×) |
-| pyrjson | 269 (2.3×) | 219 (1.7×) | 160 (4.4×) | 120 (2.3×) | 119 (0.5×) | 1,093 ns (4.2×) |
-| pysimdjson | 158 (1.3×) | 166 (1.3×) | 136 (3.7×) | 70 (1.3×) | 100 (0.4×) | 3,212 ns (1.4×) |
-| rapidjson | 119 (1.0×) | 134 (1.1×) | 37 (1.0×) | 55 (1.1×) | 92 (0.4×) | 3,034 ns (1.5×) |
-| simplejson | 134 (1.1×) | 129 (1.0×) | 34 (0.9×) | 50 (1.0×) | 242 (1.0×) | 5,187 ns (0.9×) |
-| ssrjson | **291 (2.5×)** | **297 (2.4×)** | 143 (3.9×) | 116 (2.2×) | **656 (2.6×)** | **939 ns (4.9×)** |
-| ujson | 154 (1.3×) | 175 (1.4×) | 90 (2.5×) | 68 (1.3×) | 108 (0.4×) | 2,500 ns (1.8×) |
-| yjson | 252 (2.1×) | 223 (1.8×) | 144 (4.0×) | 114 (2.2×) | 85 (0.3×) | 1,069 ns (4.3×) |
-| yyjson | 112 (0.9×) ⚠ | 124 (1.0×) ⚠ | 88 (2.4×) | 58 (1.1×) | 69 (0.3×) ⚠ | 3,293 ns (1.4×) |
+| **esjson** | 263 (2.2×) | 279 (2.2×) | 145 (3.8×) | 118 (2.2×) | 496 (2.0×) | 1,448 ns (3.0×) |
+| fastsimdjson | 274 (2.3×) | 253 (2.0×) | **188 (5.0×)** | **180 (3.4×)** | 137 (0.5×) | 1,024 ns (4.2×) |
+| json | 119 (1.0×) | 129 (1.0×) | 38 (1.0×) | 53 (1.0×) | 251 (1.0×) | 4,321 ns (1.0×) |
+| msgspec | 197 (1.7×) | 182 (1.4×) | 133 (3.5×) | 112 (2.1×) | 101 (0.4×) | 1,138 ns (3.8×) |
+| orjson | 241 (2.0×) | 226 (1.8×) | 157 (4.2×) | 97 (1.9×) | 88 (0.4×) | 1,192 ns (3.6×) |
+| pyrjson | 265 (2.2×) | 213 (1.7×) | 172 (4.6×) | 115 (2.2×) | 124 (0.5×) | 1,105 ns (3.9×) |
+| pysimdjson | 157 (1.3×) | 166 (1.3×) | 147 (3.9×) | 69 (1.3×) | 100 (0.4×) | 3,065 ns (1.4×) |
+| rapidjson | 120 (1.0×) | 133 (1.0×) | 38 (1.0×) | 55 (1.0×) | 95 (0.4×) | 2,855 ns (1.5×) |
+| simplejson | 133 (1.1×) | 131 (1.0×) | 36 (0.9×) | 51 (1.0×) | 264 (1.1×) | 4,789 ns (0.9×) |
+| ssrjson | **289 (2.4×)** | **298 (2.3×)** | 153 (4.1×) | 115 (2.2×) | **663 (2.6×)** | **909 ns (4.8×)** |
+| ujson | 152 (1.3×) | 172 (1.3×) | 91 (2.4×) | 68 (1.3×) | 110 (0.4×) | 2,354 ns (1.8×) |
+| yjson | 247 (2.1×) | 223 (1.7×) | 146 (3.9×) | 115 (2.2×) | 87 (0.3×) | 1,015 ns (4.3×) |
+| yyjson | 112 (0.9×) ⚠ | 124 (1.0×) ⚠ | 89 (2.4×) | 57 (1.1×) | 70 (0.3×) ⚠ | 3,148 ns (1.4×) |
 
 **`loads(str)`** — extra peak RSS during one call (MB)
 
 | library | twitter | citm_catalog | canada | records | unicode |
 |---|---:|---:|---:|---:|---:|
-| **esjson** | 1.0 | 3.3 | 8.3 | **18.0** | 2.6 |
-| fastsimdjson | 2.9 | 6.8 | 12.1 | 33.4 | 5.7 |
-| json | **0.6** | **3.2** | 8.7 | 20.6 | **2.3** |
-| msgspec | 1.7 | 5.1 | 9.1 | 20.7 | 3.8 |
-| orjson | 2.4 | 7.4 | 12.5 | 35.9 | 5.0 |
-| pyrjson | 1.5 | 5.0 | **7.9** | 22.1 | 3.4 |
-| pysimdjson | 3.1 | 8.0 | 11.9 | 45.9 | 5.6 |
-| rapidjson | 2.1 | 6.7 | 11.0 | 26.2 | 5.0 |
-| simplejson | 1.7 | 3.3 | 8.8 | 20.6 | 6.4 |
-| ssrjson | 1.2 | 3.7 | 8.3 | 22.5 | 2.7 |
-| ujson | 2.0 | 6.2 | 10.8 | 37.4 | 3.8 |
-| yjson | 1.3 | 4.9 | 8.0 | 20.5 | 3.6 |
-| yyjson | 3.2 | 9.1 | 12.7 | 45.8 | 4.7 |
+| **esjson** | 0.9 | 3.3 | 8.2 | **17.9** | 2.4 |
+| fastsimdjson | 2.9 | 6.7 | 11.9 | 33.3 | 5.6 |
+| json | **0.6** | **3.2** | 8.7 | 20.5 | **2.2** |
+| msgspec | 1.6 | 4.9 | 8.9 | 20.6 | 3.7 |
+| orjson | 2.3 | 7.3 | 12.4 | 35.8 | 4.9 |
+| pyrjson | 1.5 | 4.9 | **7.8** | 22.0 | 3.2 |
+| pysimdjson | 3.2 | 8.0 | 11.8 | 45.8 | 5.6 |
+| rapidjson | 2.1 | 6.6 | 10.9 | 26.1 | 4.9 |
+| simplejson | 1.7 | 3.3 | 8.6 | 20.4 | 6.3 |
+| ssrjson | 1.3 | 3.7 | 8.2 | 22.3 | 2.6 |
+| ujson | 2.0 | 6.2 | 10.8 | 37.3 | 3.7 |
+| yjson | 1.3 | 4.8 | 8.0 | 20.5 | 3.7 |
+| yyjson | 3.2 | 9.0 | 12.8 | 45.7 | 4.5 |
 
 **`loads(bytes)`** — MB/s of JSON text (small.json: time per call), speed-up vs `json`
 
 | library | twitter | citm_catalog | canada | records | unicode | small |
 |---|---:|---:|---:|---:|---:|---:|
-| **esjson** | 259 (2.9×) | 295 (2.8×) | 147 (4.1×) | 109 (2.1×) | 165 (1.4×) | 1,743 ns (3.1×) |
-| fastsimdjson | **421 (4.7×)** | **379 (3.6×)** | **184 (5.1×)** | **177 (3.4×)** | **308 (2.7×)** | 1,031 ns (5.3×) |
-| json | 89 (1.0×) | 106 (1.0×) | 36 (1.0×) | 52 (1.0×) | 115 (1.0×) | 5,473 ns (1.0×) |
-| msgspec | 262 (2.9×) | 243 (2.3×) | 127 (3.5×) | 111 (2.1×) | 173 (1.5×) | 1,157 ns (4.7×) |
-| orjson | 343 (3.8×) | 320 (3.0×) | 148 (4.1×) | 99 (1.9×) | 137 (1.2×) | 1,249 ns (4.4×) |
-| pyrjson | 371 (4.2×) | 307 (2.9×) | 160 (4.5×) | 118 (2.3×) | 215 (1.9×) | 1,107 ns (4.9×) |
-| pysimdjson | 200 (2.2×) | 212 (2.0×) | 139 (3.9×) | 69 (1.3×) | 165 (1.4×) | 3,054 ns (1.8×) |
-| rapidjson | 84 (0.9×) | 102 (1.0×) | 35 (1.0×) | 52 (1.0×) | 62 (0.5×) | 3,037 ns (1.8×) |
-| simplejson | 122 (1.4×) | 121 (1.1×) | 34 (1.0×) | 51 (1.0×) | 107 (0.9×) | 5,010 ns (1.1×) |
-| ssrjson | 372 (4.2×) | 311 (2.9×) | 149 (4.2×) | 112 (2.1×) | 204 (1.8×) | **943 ns (5.8×)** |
-| ujson | 188 (2.1×) | 200 (1.9×) | 89 (2.5×) | 68 (1.3×) | 181 (1.6×) | 1,894 ns (2.9×) |
-| yjson | 355 (4.0×) | 319 (3.0×) | 140 (3.9×) | 111 (2.1×) | 124 (1.1×) | 1,036 ns (5.3×) |
-| yyjson | 133 (1.5×) ⚠ | 131 (1.2×) ⚠ | 85 (2.4×) | 57 (1.1×) | 97 (0.8×) ⚠ | 3,269 ns (1.7×) |
+| **esjson** | 280 (3.2×) | 327 (3.1×) | 144 (3.9×) | 118 (2.2×) | 170 (1.5×) | 1,449 ns (3.7×) |
+| fastsimdjson | **417 (4.7×)** | **378 (3.6×)** | **188 (5.0×)** | **176 (3.4×)** | **307 (2.7×)** | 1,043 ns (5.1×) |
+| json | 88 (1.0×) | 105 (1.0×) | 37 (1.0×) | 52 (1.0×) | 115 (1.0×) | 5,310 ns (1.0×) |
+| msgspec | 261 (3.0×) | 244 (2.3×) | 134 (3.6×) | 111 (2.1×) | 169 (1.5×) | 1,145 ns (4.6×) |
+| orjson | 346 (3.9×) | 318 (3.0×) | 156 (4.2×) | 98 (1.9×) | 135 (1.2×) | 1,228 ns (4.3×) |
+| pyrjson | 363 (4.1×) | 296 (2.8×) | 167 (4.5×) | 113 (2.2×) | 213 (1.9×) | 1,108 ns (4.8×) |
+| pysimdjson | 198 (2.2×) | 216 (2.1×) | 144 (3.9×) | 70 (1.3×) | 164 (1.4×) | 3,078 ns (1.7×) |
+| rapidjson | 85 (1.0×) | 102 (1.0×) | 36 (1.0×) | 52 (1.0×) | 61 (0.5×) | 2,975 ns (1.8×) |
+| simplejson | 121 (1.4×) | 122 (1.2×) | 35 (0.9×) | 51 (1.0×) | 106 (0.9×) | 4,869 ns (1.1×) |
+| ssrjson | 371 (4.2×) | 311 (3.0×) | 156 (4.2×) | 112 (2.1×) | 203 (1.8×) | **930 ns (5.7×)** |
+| ujson | 185 (2.1×) | 202 (1.9×) | 92 (2.5×) | 68 (1.3×) | 179 (1.6×) | 1,883 ns (2.8×) |
+| yjson | 360 (4.1×) | 315 (3.0×) | 146 (3.9×) | 115 (2.2×) | 122 (1.1×) | 999 ns (5.3×) |
+| yyjson | 131 (1.5×) ⚠ | 131 (1.2×) ⚠ | 89 (2.4×) | 57 (1.1×) | 96 (0.8×) ⚠ | 3,189 ns (1.7×) |
 
 **`loads(bytes)`** — extra peak RSS during one call (MB)
 
 | library | twitter | citm_catalog | canada | records | unicode |
 |---|---:|---:|---:|---:|---:|
-| **esjson** | 0.9 | 3.3 | 8.2 | **18.0** | 2.5 |
-| fastsimdjson | 2.3 | 5.2 | 12.1 | 33.4 | 4.5 |
-| json | 2.8 | 6.4 | 10.7 | 26.1 | 4.4 |
-| msgspec | 1.1 | 3.3 | 9.1 | 20.8 | 2.6 |
-| orjson | 1.8 | 5.9 | 12.5 | 35.9 | 3.8 |
-| pyrjson | 0.9 | 3.4 | **8.0** | 22.1 | **2.3** |
-| pysimdjson | 2.7 | 6.5 | 11.9 | 45.9 | 4.4 |
-| rapidjson | 4.1 | 9.9 | 13.1 | 32.0 | 7.1 |
-| simplejson | 3.7 | 6.5 | 10.8 | 26.0 | 8.7 |
-| ssrjson | 1.8 | 5.3 | 10.3 | 27.9 | 3.9 |
-| ujson | 1.4 | 4.6 | 8.8 | 31.9 | 2.7 |
-| yjson | **0.7** | **3.2** | 8.0 | 20.5 | 2.4 |
-| yyjson | 2.6 | 7.3 | 12.8 | 45.7 | 3.4 |
+| **esjson** | 0.8 | **3.2** | 8.2 | **17.9** | 2.4 |
+| fastsimdjson | 2.3 | 5.1 | 11.9 | 33.3 | 4.4 |
+| json | 2.7 | 6.3 | 10.7 | 25.9 | 4.3 |
+| msgspec | 1.0 | 3.4 | 8.9 | 20.6 | 2.5 |
+| orjson | 1.7 | 5.9 | 12.4 | 35.8 | 3.7 |
+| pyrjson | 0.9 | 3.4 | **7.9** | 22.0 | **2.2** |
+| pysimdjson | 2.5 | 6.5 | 11.8 | 45.8 | 4.3 |
+| rapidjson | 4.2 | 9.9 | 13.1 | 31.8 | 7.1 |
+| simplejson | 3.8 | 6.5 | 10.7 | 26.0 | 8.6 |
+| ssrjson | 1.9 | 5.2 | 10.3 | 27.8 | 3.7 |
+| ujson | 1.5 | 4.6 | 8.7 | 31.8 | 2.6 |
+| yjson | **0.8** | 3.2 | 8.0 | 20.5 | 2.4 |
+| yyjson | 2.6 | 7.3 | 12.8 | 45.7 | 3.3 |
 
 **`dumps()` → `str`** — MB/s of JSON text (small.json: time per call), speed-up vs `json`
 
 | library | twitter | citm_catalog | canada | records | unicode | small |
 |---|---:|---:|---:|---:|---:|---:|
-| **esjson** | 742 (3.7×) | 929 (4.1×) | 279 (12.2×) | 315 (5.9×) | 274 (2.3×) | 718 ns (8.2×) |
-| **esjson** (`ensure_ascii=False`) | 534 (2.7×) | 838 (3.7×) | 282 (12.3×) | 319 (6.0×) | 125 (1.0×) | 818 ns (7.2×) |
-| fastsimdjson | 779 (3.9×) | 900 (4.0×) | 356 (15.5×) | 341 (6.4×) | 304 (2.5×) | 787 ns (7.4×) |
-| json | 200 (1.0×) | 225 (1.0×) | 23 (1.0×) | 53 (1.0×) | 120 (1.0×) | 5,859 ns (1.0×) |
-| pyrjson | **1,293 (6.5×)** | **1,845 (8.2×)** | **607 (26.5×)** | **639 (12.0×)** | 578 (4.8×) | 519 ns (11.3×) |
-| rapidjson | 172 (0.9×) | 336 (1.5×) | 25 (1.1×) | 65 (1.2×) | 71 (0.6×) | 2,543 ns (2.3×) |
-| simplejson | 112 (0.6×) | 70 (0.3×) | 15 (0.7×) | 34 (0.6×) | 64 (0.5×) | 10,596 ns (0.6×) |
-| ssrjson | 473 (2.4×) | 1,779 (7.9×) | 462 (20.1×) | 449 (8.4×) | **653 (5.4×)** | **460 ns (12.7×)** |
-| ujson | 243 (1.2×) | 317 (1.4×) | 84 (3.7×) | 115 (2.2×) | 105 (0.9×) | 1,894 ns (3.1×) |
-| yyjson | 147 (0.7×) | 281 (1.2×) | 85 (3.7×) | 88 (1.6×) | 68 (0.6×) | 3,096 ns (1.9×) |
+| **esjson** | 1,029 (5.3×) | 1,686 (7.5×) | 396 (16.9×) | 543 (10.4×) | 373 (3.2×) | 549 ns (10.4×) |
+| **esjson** (`ensure_ascii=False`) | 639 (3.3×) | 1,357 (6.0×) | 390 (16.6×) | 536 (10.3×) | 126 (1.1×) | 602 ns (9.5×) |
+| fastsimdjson | 777 (4.0×) | 893 (4.0×) | 353 (15.0×) | 356 (6.8×) | 299 (2.5×) | 798 ns (7.2×) |
+| json | 196 (1.0×) | 226 (1.0×) | 24 (1.0×) | 52 (1.0×) | 118 (1.0×) | 5,709 ns (1.0×) |
+| pyrjson | **1,272 (6.5×)** | **1,832 (8.1×)** | **606 (25.8×)** | **648 (12.4×)** | 576 (4.9×) | 509 ns (11.2×) |
+| rapidjson | 171 (0.9×) | 339 (1.5×) | 26 (1.1×) | 68 (1.3×) | 71 (0.6×) | 2,565 ns (2.2×) |
+| simplejson | 113 (0.6×) | 71 (0.3×) | 15 (0.6×) | 35 (0.7×) | 65 (0.6×) | 10,384 ns (0.5×) |
+| ssrjson | 462 (2.4×) | 1,776 (7.9×) | 467 (19.9×) | 463 (8.9×) | **628 (5.3×)** | **450 ns (12.7×)** |
+| ujson | 243 (1.2×) | 323 (1.4×) | 84 (3.6×) | 121 (2.3×) | 104 (0.9×) | 1,845 ns (3.1×) |
+| yyjson | 145 (0.7×) | 277 (1.2×) | 85 (3.6×) | 90 (1.7×) | 67 (0.6×) | 2,934 ns (1.9×) |
 
 **`dumps()` → `str`** — extra peak RSS during one call (MB)
 
 | library | twitter | citm_catalog | canada | records | unicode |
 |---|---:|---:|---:|---:|---:|
-| **esjson** | 1.3 | 1.1 | 5.2 | 12.3 | 6.9 |
-| **esjson** (`ensure_ascii=False`) | 2.3 | 1.7 | 5.2 | 12.3 | 4.5 |
-| fastsimdjson | 1.4 | 1.3 | 5.5 | 12.4 | 7.1 |
-| json | **0.6** | **0.6** | 3.0 | 7.2 | 4.0 |
-| pyrjson | 2.2 | 1.6 | **2.7** | **5.8** | **2.6** |
-| rapidjson | 1.4 | 1.2 | 4.9 | 11.8 | 7.6 |
-| simplejson | 0.8 | 0.6 | 3.0 | 7.2 | 4.9 |
-| ssrjson | 3.1 | 1.5 | 3.2 | 6.4 | 3.8 |
-| ujson | 1.1 | 1.0 | 4.9 | 11.1 | 7.0 |
-| yyjson | 3.2 | 3.1 | 8.8 | 26.4 | 7.0 |
+| **esjson** | 0.8 | 0.6 | 3.3 | 6.8 | 4.0 |
+| **esjson** (`ensure_ascii=False`) | 2.3 | 1.7 | 3.3 | 6.8 | 4.4 |
+| fastsimdjson | 1.4 | 1.2 | 5.5 | 12.3 | 7.1 |
+| json | **0.6** | **0.5** | 3.5 | 6.9 | 4.0 |
+| pyrjson | 2.1 | 1.4 | **2.6** | **5.8** | **2.6** |
+| rapidjson | 1.4 | 1.1 | 5.4 | 11.3 | 7.7 |
+| simplejson | 0.8 | 0.5 | 3.5 | 6.9 | 4.9 |
+| ssrjson | 3.1 | 1.4 | 3.2 | 6.4 | 3.8 |
+| ujson | 1.1 | 0.8 | 4.9 | 11.2 | 7.0 |
+| yyjson | 3.2 | 3.0 | 8.8 | 26.4 | 7.1 |
 
 **serialize → `bytes`** — MB/s of JSON text (small.json: time per call), speed-up vs `json`
 
 | library | twitter | citm_catalog | canada | records | unicode | small |
 |---|---:|---:|---:|---:|---:|---:|
-| **esjson** | 776 (3.9×) | 941 (4.2×) | 287 (12.8×) | 314 (6.3×) | 271 (2.5×) | 701 ns (8.5×) |
-| **esjson** (`ensure_ascii=False`) | 741 (3.7×) | 952 (4.2×) | 286 (12.7×) | 325 (6.6×) | **326 (3.0×)** | 803 ns (7.4×) |
-| fastsimdjson | 1,170 (5.9×) | 1,720 (7.7×) | 480 (21.4×) | 564 (11.4×) | 260 (2.4×) | 568 ns (10.5×) |
-| json | 199 (1.0×) | 224 (1.0×) | 22 (1.0×) | 49 (1.0×) | 110 (1.0×) | 5,973 ns (1.0×) |
-| msgspec | 857 (4.3×) | 1,576 (7.0×) | 380 (16.9×) | 397 (8.0×) | 209 (1.9×) | 689 ns (8.7×) |
-| orjson | 1,059 (5.3×) | 1,791 (8.0×) | 464 (20.6×) | 500 (10.1×) | 231 (2.1×) | 453 ns (13.2×) |
-| pyrjson | 1,156 (5.8×) | 1,899 (8.5×) | 609 (27.1×) | 632 (12.8×) | 249 (2.3×) | 479 ns (12.5×) |
-| ssrjson | 1,328 (6.7×) | **1,996 (8.9×)** | 475 (21.1×) | 468 (9.5×) | 240 (2.2×) | 424 ns (14.1×) |
-| yjson | **1,358 (6.8×)** | 1,906 (8.5×) | **657 (29.2×)** | **684 (13.8×)** | 224 (2.0×) | **392 ns (15.2×)** |
+| **esjson** | 1,030 (5.3×) | 1,680 (7.4×) | 396 (17.0×) | 543 (10.4×) | **376 (3.3×)** | 530 ns (11.1×) |
+| **esjson** (`ensure_ascii=False`) | 947 (4.9×) | 1,657 (7.3×) | 396 (17.0×) | 550 (10.5×) | 357 (3.1×) | 566 ns (10.4×) |
+| fastsimdjson | 1,159 (6.0×) | 1,752 (7.7×) | 480 (20.6×) | 586 (11.2×) | 259 (2.3×) | 584 ns (10.0×) |
+| json | 193 (1.0×) | 227 (1.0×) | 23 (1.0×) | 52 (1.0×) | 114 (1.0×) | 5,865 ns (1.0×) |
+| msgspec | 848 (4.4×) | 1,568 (6.9×) | 384 (16.5×) | 411 (7.9×) | 218 (1.9×) | 688 ns (8.5×) |
+| orjson | 1,045 (5.4×) | 1,770 (7.8×) | 463 (19.9×) | 500 (9.6×) | 239 (2.1×) | 469 ns (12.5×) |
+| pyrjson | 1,162 (6.0×) | 1,940 (8.6×) | 606 (26.0×) | 644 (12.3×) | 251 (2.2×) | 483 ns (12.1×) |
+| ssrjson | 1,317 (6.8×) | **2,051 (9.0×)** | 472 (20.3×) | 482 (9.2×) | 240 (2.1×) | 423 ns (13.9×) |
+| yjson | **1,352 (7.0×)** | 1,863 (8.2×) | **654 (28.1×)** | **691 (13.2×)** | 226 (2.0×) | **393 ns (14.9×)** |
 
 **serialize → `bytes`** — extra peak RSS during one call (MB)
 
 | library | twitter | citm_catalog | canada | records | unicode |
 |---|---:|---:|---:|---:|---:|
-| **esjson** | 1.3 | 1.1 | 5.2 | 12.3 | 6.9 |
-| **esjson** (`ensure_ascii=False`) | 1.1 | 1.1 | 5.2 | 12.3 | **2.4** |
-| fastsimdjson | 1.2 | 1.2 | 3.3 | 6.5 | 2.9 |
-| json | 1.2 | 1.1 | 5.0 | 12.8 | 6.9 |
-| msgspec | 0.6 | 0.6 | 2.8 | 6.6 | 2.5 |
-| orjson | **0.5** | **0.6** | **2.5** | **5.1** | 3.4 |
-| pyrjson | 0.8 | 0.6 | 2.6 | 5.8 | 2.5 |
-| ssrjson | 1.0 | 1.0 | 3.3 | 6.4 | 3.7 |
-| yjson | 0.7 | 0.8 | 3.2 | 6.4 | 3.4 |
+| **esjson** | 0.8 | 0.6 | 3.2 | 6.8 | 4.0 |
+| **esjson** (`ensure_ascii=False`) | 0.7 | 0.6 | 3.2 | 6.8 | **2.3** |
+| fastsimdjson | 1.2 | 1.1 | 3.3 | 6.5 | 2.9 |
+| json | 1.2 | 1.0 | 5.6 | 12.3 | 6.9 |
+| msgspec | 0.6 | 0.4 | 3.2 | 6.2 | 2.5 |
+| orjson | **0.5** | **0.4** | **2.5** | **5.1** | 3.4 |
+| pyrjson | 0.7 | 0.5 | 2.6 | 5.8 | 2.6 |
+| ssrjson | 1.0 | 0.8 | 3.3 | 6.4 | 3.7 |
+| yjson | 0.7 | 0.7 | 3.2 | 6.3 | 3.6 |
 
 ### Intel Xeon E5-2640 v4 (Broadwell)
 
-Peak memory agrees with the laptop's within 0.3 MB for esjson and 0.7 MB for every library (see the report), so only throughput is shown here.
+Peak memory agrees with the laptop's within 0.1 MB for esjson and 0.5 MB for every library (see the report), so only throughput is shown here.
 
 **`loads(str)`** — MB/s of JSON text (small.json: time per call), speed-up vs `json`
 
 | library | twitter | citm_catalog | canada | records | unicode | small |
 |---|---:|---:|---:|---:|---:|---:|
-| **esjson** | 170 (1.8×) | 242 (2.2×) | 132 (3.8×) | 101 (2.0×) | 379 (1.8×) | 1,997 ns (2.4×) |
-| fastsimdjson | 217 (2.2×) | 238 (2.2×) | **165 (4.8×)** | **166 (3.3×)** | 121 (0.6×) | 1,181 ns (4.1×) |
-| json | 97 (1.0×) | 110 (1.0×) | 34 (1.0×) | 51 (1.0×) | 210 (1.0×) | 4,800 ns (1.0×) |
-| msgspec | 154 (1.6×) | 159 (1.4×) | 138 (4.0×) | 114 (2.2×) | 91 (0.4×) | 1,326 ns (3.6×) |
-| orjson | 206 (2.1×) | 209 (1.9×) | 149 (4.3×) | 96 (1.9×) | 77 (0.4×) | 1,451 ns (3.3×) |
-| pyrjson | 207 (2.1×) | 208 (1.9×) | 159 (4.6×) | 121 (2.4×) | 111 (0.5×) | 1,303 ns (3.7×) |
-| pysimdjson | 136 (1.4×) | 162 (1.5×) | 126 (3.7×) | 74 (1.4×) | 91 (0.4×) | 3,166 ns (1.5×) |
-| rapidjson | 104 (1.1×) | 120 (1.1×) | 35 (1.0×) | 58 (1.1×) | 85 (0.4×) | 2,940 ns (1.6×) |
-| simplejson | 113 (1.2×) | 118 (1.1×) | 33 (1.0×) | 51 (1.0×) | 254 (1.2×) | 5,234 ns (0.9×) |
-| ssrjson | **254 (2.6×)** | **277 (2.5×)** | 141 (4.1×) | 119 (2.3×) | **606 (2.9×)** | **1,107 ns (4.3×)** |
-| ujson | 119 (1.2×) | 150 (1.4×) | 83 (2.4×) | 64 (1.3×) | 100 (0.5×) | 2,687 ns (1.8×) |
-| yjson | 190 (2.0×) | 200 (1.8×) | 140 (4.1×) | 126 (2.5×) | 76 (0.4×) | 1,191 ns (4.0×) |
-| yyjson | 88 (0.9×) ⚠ | 110 (1.0×) ⚠ | 76 (2.2×) | 51 (1.0×) | 57 (0.3×) ⚠ | 3,865 ns (1.2×) |
+| **esjson** | 201 (2.0×) | 254 (2.2×) | 131 (3.8×) | 112 (2.2×) | 432 (2.0×) | 1,806 ns (2.7×) |
+| fastsimdjson | 223 (2.3×) | 238 (2.1×) | **164 (4.7×)** | **165 (3.3×)** | 122 (0.6×) | 1,149 ns (4.2×) |
+| json | 99 (1.0×) | 113 (1.0×) | 35 (1.0×) | 50 (1.0×) | 220 (1.0×) | 4,801 ns (1.0×) |
+| msgspec | 162 (1.6×) | 163 (1.4×) | 137 (4.0×) | 115 (2.3×) | 93 (0.4×) | 1,334 ns (3.6×) |
+| orjson | 206 (2.1×) | 209 (1.8×) | 150 (4.3×) | 95 (1.9×) | 77 (0.4×) | 1,453 ns (3.3×) |
+| pyrjson | 214 (2.2×) | 200 (1.8×) | 163 (4.7×) | 126 (2.5×) | 111 (0.5×) | 1,327 ns (3.6×) |
+| pysimdjson | 133 (1.3×) | 163 (1.4×) | 126 (3.6×) | 74 (1.5×) | 91 (0.4×) | 3,160 ns (1.5×) |
+| rapidjson | 103 (1.0×) | 123 (1.1×) | 36 (1.0×) | 58 (1.2×) | 84 (0.4×) | 2,889 ns (1.7×) |
+| simplejson | 112 (1.1×) | 120 (1.1×) | 33 (1.0×) | 50 (1.0×) | 259 (1.2×) | 5,271 ns (0.9×) |
+| ssrjson | **254 (2.6×)** | **267 (2.4×)** | 145 (4.2×) | 123 (2.5×) | **595 (2.7×)** | **1,114 ns (4.3×)** |
+| ujson | 110 (1.1×) | 149 (1.3×) | 84 (2.4×) | 64 (1.3×) | 100 (0.5×) | 2,657 ns (1.8×) |
+| yjson | 193 (2.0×) | 202 (1.8×) | 140 (4.1×) | 125 (2.5×) | 76 (0.3×) | 1,194 ns (4.0×) |
+| yyjson | 86 (0.9×) ⚠ | 112 (1.0×) ⚠ | 76 (2.2×) | 51 (1.0×) | 57 (0.3×) ⚠ | 3,812 ns (1.3×) |
 
 **`loads(bytes)`** — MB/s of JSON text (small.json: time per call), speed-up vs `json`
 
 | library | twitter | citm_catalog | canada | records | unicode | small |
 |---|---:|---:|---:|---:|---:|---:|
-| **esjson** | 212 (2.5×) | 286 (2.8×) | 133 (3.9×) | 102 (2.0×) | 149 (1.3×) | 2,078 ns (2.9×) |
-| fastsimdjson | **335 (3.9×)** | **383 (3.8×)** | **166 (4.9×)** | **167 (3.3×)** | **252 (2.2×)** | 1,177 ns (5.1×) |
-| json | 85 (1.0×) | 100 (1.0×) | 34 (1.0×) | 51 (1.0×) | 113 (1.0×) | 5,961 ns (1.0×) |
-| msgspec | 201 (2.4×) | 210 (2.1×) | 138 (4.0×) | 116 (2.3×) | 151 (1.3×) | 1,286 ns (4.6×) |
-| orjson | 278 (3.3×) | 314 (3.1×) | 152 (4.5×) | 95 (1.9×) | 115 (1.0×) | 1,448 ns (4.1×) |
-| pyrjson | 289 (3.4×) | 291 (2.9×) | 165 (4.8×) | 122 (2.4×) | 187 (1.7×) | 1,397 ns (4.3×) |
-| pysimdjson | 171 (2.0×) | 207 (2.1×) | 126 (3.7×) | 74 (1.5×) | 148 (1.3×) | 3,045 ns (2.0×) |
-| rapidjson | 81 (0.9×) | 100 (1.0×) | 34 (1.0×) | 53 (1.0×) | 59 (0.5×) | 3,187 ns (1.9×) |
-| simplejson | 103 (1.2×) | 111 (1.1×) | 33 (1.0×) | 50 (1.0×) | 110 (1.0×) | 5,547 ns (1.1×) |
-| ssrjson | 283 (3.3×) | 296 (2.9×) | 143 (4.2×) | 116 (2.3×) | 177 (1.6×) | **1,115 ns (5.3×)** |
-| ujson | 148 (1.7×) | 178 (1.8×) | 85 (2.5×) | 65 (1.3×) | 161 (1.4×) | 2,207 ns (2.7×) |
-| yjson | 261 (3.1×) | 286 (2.9×) | 140 (4.1×) | 126 (2.5×) | 111 (1.0×) | 1,179 ns (5.1×) |
-| yyjson | 100 (1.2×) ⚠ | 126 (1.3×) ⚠ | 76 (2.2×) | 51 (1.0×) | 75 (0.7×) ⚠ | 3,836 ns (1.6×) |
+| **esjson** | 221 (2.6×) | 312 (3.1×) | 131 (3.8×) | 113 (2.2×) | 153 (1.4×) | 1,754 ns (3.6×) |
+| fastsimdjson | **312 (3.7×)** | **370 (3.7×)** | **165 (4.8×)** | **168 (3.3×)** | **255 (2.3×)** | 1,160 ns (5.5×) |
+| json | 85 (1.0×) | 100 (1.0×) | 35 (1.0×) | 51 (1.0×) | 112 (1.0×) | 6,343 ns (1.0×) |
+| msgspec | 179 (2.1×) | 207 (2.1×) | 138 (4.0×) | 114 (2.2×) | 150 (1.3×) | 1,300 ns (4.9×) |
+| orjson | 279 (3.3×) | 314 (3.1×) | 151 (4.4×) | 96 (1.9×) | 115 (1.0×) | 1,459 ns (4.3×) |
+| pyrjson | 287 (3.4×) | 290 (2.9×) | 164 (4.8×) | 124 (2.4×) | 189 (1.7×) | 1,374 ns (4.6×) |
+| pysimdjson | 159 (1.9×) | 221 (2.2×) | 126 (3.7×) | 74 (1.5×) | 149 (1.3×) | 3,208 ns (2.0×) |
+| rapidjson | 84 (1.0×) | 101 (1.0×) | 35 (1.0×) | 53 (1.1×) | 59 (0.5×) | 3,025 ns (2.1×) |
+| simplejson | 102 (1.2×) | 106 (1.1×) | 33 (1.0×) | 47 (0.9×) | 111 (1.0×) | 5,239 ns (1.2×) |
+| ssrjson | 267 (3.1×) | 285 (2.8×) | 143 (4.1×) | 117 (2.3×) | 177 (1.6×) | **1,142 ns (5.6×)** |
+| ujson | 133 (1.6×) | 182 (1.8×) | 85 (2.5×) | 66 (1.3×) | 161 (1.4×) | 2,242 ns (2.8×) |
+| yjson | 239 (2.8×) | 296 (3.0×) | 140 (4.1×) | 124 (2.4×) | 111 (1.0×) | 1,152 ns (5.5×) |
+| yyjson | 100 (1.2×) ⚠ | 127 (1.3×) ⚠ | 76 (2.2×) | 50 (1.0×) | 74 (0.7×) ⚠ | 3,829 ns (1.7×) |
 
 **`dumps()` → `str`** — MB/s of JSON text (small.json: time per call), speed-up vs `json`
 
 | library | twitter | citm_catalog | canada | records | unicode | small |
 |---|---:|---:|---:|---:|---:|---:|
-| **esjson** | 633 (3.8×) | 866 (4.2×) | 238 (10.7×) | 300 (6.0×) | 246 (2.3×) | 788 ns (8.2×) |
-| **esjson** (`ensure_ascii=False`) | 407 (2.4×) | 724 (3.5×) | 238 (10.7×) | 300 (6.0×) | 108 (1.0×) | 923 ns (7.0×) |
-| fastsimdjson | 621 (3.7×) | 753 (3.7×) | 280 (12.6×) | 303 (6.1×) | 270 (2.6×) | 886 ns (7.3×) |
-| json | 168 (1.0×) | 205 (1.0×) | 22 (1.0×) | 50 (1.0×) | 106 (1.0×) | 6,492 ns (1.0×) |
-| pyrjson | **1,060 (6.3×)** | **1,343 (6.5×)** | **469 (21.1×)** | **571 (11.5×)** | 496 (4.7×) | 550 ns (11.8×) |
-| rapidjson | 174 (1.0×) | 309 (1.5×) | 24 (1.1×) | 65 (1.3×) | 67 (0.6×) | 2,541 ns (2.6×) |
-| simplejson | 100 (0.6×) | 76 (0.4×) | 16 (0.7×) | 36 (0.7×) | 61 (0.6×) | 10,818 ns (0.6×) |
-| ssrjson | 482 (2.9×) | 1,254 (6.1×) | 393 (17.7×) | 449 (9.0×) | **704 (6.7×)** | **549 ns (11.8×)** |
-| ujson | 232 (1.4×) | 319 (1.6×) | 72 (3.3×) | 105 (2.1×) | 92 (0.9×) | 2,030 ns (3.2×) |
-| yyjson | 129 (0.8×) | 244 (1.2×) | 74 (3.3×) | 80 (1.6×) | 56 (0.5×) | 3,439 ns (1.9×) |
+| **esjson** | 893 (5.3×) | **1,401 (7.2×)** | 310 (14.3×) | 472 (9.8×) | 308 (2.9×) | 618 ns (10.5×) |
+| **esjson** (`ensure_ascii=False`) | 477 (2.9×) | 1,023 (5.2×) | 307 (14.2×) | 469 (9.7×) | 107 (1.0×) | 663 ns (9.8×) |
+| fastsimdjson | 622 (3.7×) | 753 (3.8×) | 280 (12.9×) | 303 (6.3×) | 270 (2.6×) | 890 ns (7.3×) |
+| json | 167 (1.0×) | 196 (1.0×) | 22 (1.0×) | 48 (1.0×) | 106 (1.0×) | 6,515 ns (1.0×) |
+| pyrjson | **1,060 (6.3×)** | 1,343 (6.9×) | **468 (21.6×)** | **571 (11.8×)** | 497 (4.7×) | 555 ns (11.7×) |
+| rapidjson | 175 (1.0×) | 308 (1.6×) | 24 (1.1×) | 65 (1.4×) | 67 (0.6×) | 2,533 ns (2.6×) |
+| simplejson | 96 (0.6×) | 76 (0.4×) | 15 (0.7×) | 34 (0.7×) | 60 (0.6×) | 10,786 ns (0.6×) |
+| ssrjson | 491 (2.9×) | 1,257 (6.4×) | 394 (18.2×) | 447 (9.3×) | **704 (6.7×)** | **517 ns (12.6×)** |
+| ujson | 230 (1.4×) | 314 (1.6×) | 72 (3.3×) | 106 (2.2×) | 92 (0.9×) | 1,905 ns (3.4×) |
+| yyjson | 131 (0.8×) | 245 (1.3×) | 74 (3.4×) | 80 (1.7×) | 56 (0.5×) | 3,218 ns (2.0×) |
 
 **serialize → `bytes`** — MB/s of JSON text (small.json: time per call), speed-up vs `json`
 
 | library | twitter | citm_catalog | canada | records | unicode | small |
 |---|---:|---:|---:|---:|---:|---:|
-| **esjson** | 660 (4.0×) | 879 (4.3×) | 242 (11.3×) | 306 (6.5×) | **256 (2.5×)** | 767 ns (8.8×) |
-| **esjson** (`ensure_ascii=False`) | 609 (3.7×) | 885 (4.3×) | 242 (11.3×) | 306 (6.5×) | 254 (2.5×) | 911 ns (7.4×) |
-| fastsimdjson | 1,005 (6.1×) | 1,441 (7.1×) | 378 (17.7×) | 517 (10.9×) | 228 (2.2×) | 669 ns (10.1×) |
-| json | 166 (1.0×) | 204 (1.0×) | 21 (1.0×) | 47 (1.0×) | 103 (1.0×) | 6,784 ns (1.0×) |
-| msgspec | 700 (4.2×) | 1,251 (6.1×) | 298 (14.0×) | 362 (7.6×) | 190 (1.8×) | 817 ns (8.3×) |
-| orjson | 847 (5.1×) | 1,349 (6.6×) | 409 (19.1×) | 463 (9.8×) | 215 (2.1×) | 514 ns (13.2×) |
-| pyrjson | 940 (5.7×) | 1,424 (7.0×) | 469 (22.0×) | 572 (12.1×) | 225 (2.2×) | 529 ns (12.8×) |
-| ssrjson | 1,025 (6.2×) | 1,485 (7.3×) | 392 (18.4×) | 451 (9.5×) | 199 (1.9×) | 516 ns (13.2×) |
-| yjson | **1,124 (6.8×)** | **1,677 (8.2×)** | **491 (23.0×)** | **626 (13.2×)** | 196 (1.9×) | **440 ns (15.4×)** |
+| **esjson** | 899 (5.4×) | 1,398 (7.3×) | 310 (14.2×) | 473 (10.1×) | **308 (3.0×)** | 596 ns (11.4×) |
+| **esjson** (`ensure_ascii=False`) | 776 (4.7×) | 1,400 (7.3×) | 311 (14.3×) | 479 (10.2×) | 251 (2.4×) | 630 ns (10.8×) |
+| fastsimdjson | 1,008 (6.1×) | 1,443 (7.5×) | 378 (17.4×) | 521 (11.1×) | 228 (2.2×) | 646 ns (10.5×) |
+| json | 166 (1.0×) | 192 (1.0×) | 22 (1.0×) | 47 (1.0×) | 103 (1.0×) | 6,783 ns (1.0×) |
+| msgspec | 694 (4.2×) | 1,255 (6.5×) | 294 (13.5×) | 363 (7.7×) | 191 (1.8×) | 803 ns (8.4×) |
+| orjson | 840 (5.1×) | 1,352 (7.0×) | 408 (18.7×) | 465 (9.9×) | 214 (2.1×) | 513 ns (13.2×) |
+| pyrjson | 939 (5.7×) | 1,421 (7.4×) | 469 (21.5×) | 572 (12.2×) | 224 (2.2×) | 522 ns (13.0×) |
+| ssrjson | 1,034 (6.2×) | 1,488 (7.7×) | 393 (18.0×) | 449 (9.5×) | 200 (1.9×) | 504 ns (13.5×) |
+| yjson | **1,111 (6.7×)** | **1,680 (8.7×)** | **491 (22.5×)** | **625 (13.3×)** | 196 (1.9×) | **439 ns (15.4×)** |
 
 ### By document size
 
@@ -486,12 +486,13 @@ Time per call on the [size classes](#datasets) (16 B to 4 MiB of API-style recor
 
 ### Reading the numbers
 
-- **Compared with `json`**, esjson is 1.8–4.1× faster at decoding and 3.7–13× faster at encoding `twitter`, `citm_catalog`, `canada` and `records`, and 2.4–3.1× (decoding) and 7.0–8.8× (encoding) faster for a small document, on both machines, while producing exactly the same results. It is faster than `json` in every case on both machines, also when decoding mostly non-ASCII text from `bytes` (1.3–1.4×; 0.96× in 0.2.0) and when encoding it to `str` with `ensure_ascii=False` (1.0× of `json` with its default `ensure_ascii=True`; CPython has to build a non-ASCII `str` from the UTF-8 output).
-- **Encoding to `str`** (what `json.dumps` returns): esjson is among the four fastest of 9 tools in every case on both machines, third on `twitter` (second on the Xeon), `citm_catalog` and `small`; pyrjson is 1.6–2.2× faster (2.0–2.1× on `unicode`), ssrjson up to 1.9× on the large documents and 2.4–2.9× on `unicode`, fastsimdjson up to 1.3×.
-- **Encoding to `bytes`**: on mostly non-ASCII text (`unicode`), esjson is the fastest of 8 tools on both machines (the others need 1.1–1.6× its time), because it encodes strings straight from their storage; on the other datasets msgspec is 1.1–1.7× faster, orjson 1.4–1.9×, ssrjson 1.4–2.1×, pyrjson 1.5–2.1×, fastsimdjson 1.6–1.8×, yjson 1.8–2.3×.
-- **Decoding** ranks 2nd to 7th of 13 and reaches 0.75–1.16× of orjson's throughput on the large documents: fastsimdjson is up to 1.7× faster, ssrjson up to 1.5×, pyrjson and yjson up to 1.4×, orjson up to 1.3×, msgspec 0.7–1.1×; for a small document they are 1.4–1.9× faster. Memory use stays at the level of `json` from `str` (0.1–0.4 MB more on `twitter`, `citm_catalog` and `unicode`, less on `canada` and `records`) and below it from `bytes`; on `records`, esjson needs the least memory of all libraries (18.0 MB, `json` 26.1 MB).
-- **Non-ASCII text**: esjson parses a `str` in its own representation (Latin-1, UCS-2 or UCS-4 code units), like ssrjson: `unicode.json` as `str` runs at 1.7–1.8× of `json`, second after ssrjson. From `bytes`, CPython's UTF-8 decoder creates the strings; since UTF-8 is no longer validated in a separate pass first, that runs at 1.3–1.4× of `json` (rank 6–7 of 13; 8 of 11 in 0.2.0); SIMD transcoding (planned) could do better.
-- **Since 0.2.0**, measured with [`bench/layouts.py`](#comparing-two-versions-over-several-layouts) on both machines: `v0.2.0` (`0f82d35`) against `8a5d65c` (the library since changed by at most 0.5% in instructions per call, `bench/instructions.py`), 5 code layouts each; change of the median cycles and instructions per call, and the larger of the two versions' spreads between layouts:
+- **Compared with `json`**, esjson is 2.0–3.9× faster at decoding and 4.7–17× faster at encoding `twitter`, `citm_catalog`, `canada` and `records`, and 2.7–3.7× (decoding) and 10–11× (encoding) faster for a small document, on both machines, while producing exactly the same results. It is faster than `json` in every case on both machines, also when decoding mostly non-ASCII text from `bytes` (1.4–1.5×; 0.96× in 0.2.0); encoding such text to `str` with `ensure_ascii=False` takes about as long as `json` with its default `ensure_ascii=True` (1.0–1.1×; CPython has to build a non-ASCII `str` from the UTF-8 output).
+- **Encoding to `str`** (what `json.dumps` returns): esjson is among the three fastest of 9 tools in every case on both machines, second on `twitter` and `records` and, on the Xeon, first on `citm_catalog`. pyrjson is 1.1–1.2× faster on `twitter`, `records` and `small`, level on `citm_catalog` (0.96–1.09×) and 1.5–1.6× faster on `canada` and `unicode`; ssrjson is 1.2–1.3× faster on `canada` and `small` and 1.7–2.3× on `unicode`, level on `citm_catalog` (0.90–1.05×), and slower on `records` and `twitter`; esjson is 1.1–1.9× faster than fastsimdjson.
+- **Encoding to `bytes`**: on mostly non-ASCII text (`unicode`), esjson is the fastest of 8 tools on both machines (the others need 1.1–1.6× its time), because it encodes strings straight from their storage. On the other datasets it is 1.0–1.3× faster than msgspec; orjson reaches 0.9–1.3× of esjson's speed, ssrjson 0.9–1.4×, fastsimdjson 1.0–1.3×, pyrjson 1.0–1.5× and yjson 1.1–1.7×.
+- **Decoding** ranks 2nd to 7th of 13 and reaches 0.79–1.23× of orjson's throughput on `twitter`, `citm_catalog`, `canada` and `records`: there, fastsimdjson is up to 1.5× faster, ssrjson, pyrjson, yjson and orjson up to 1.3×, msgspec at most 1.05×; for a small document these six are 1.2–1.6× faster. Memory use stays at the level of `json` from `str` (0.1–0.3 MB more on `twitter`, `citm_catalog` and `unicode`, less on `canada` and `records`) and below it from `bytes`; on `records`, esjson needs the least memory of all libraries (17.9 MB, `json` 20.5 MB from `str` and 25.9 MB from `bytes`).
+- **Non-ASCII text**: esjson parses a `str` in its own representation (Latin-1, UCS-2 or UCS-4 code units), like ssrjson: `unicode.json` as `str` runs at 2.0× of `json`, second after ssrjson. From `bytes`, CPython's UTF-8 decoder creates the strings; since UTF-8 is no longer validated in a separate pass first, that runs at 1.4–1.5× of `json` (rank 5 of 13; 8 of 11 in 0.2.0), fastsimdjson at 1.7–1.8× of esjson; SIMD transcoding (planned) could do better.
+- **Since 0.3.0**, time per call in these runs against those of 2026-12-14 (`d926805`, with the code of 0.3.0 except for a fix to `dump()`; `json` itself differs by up to 6% between the runs): encoding with the default options takes 24–45% less on Zen 2 and 17–38% less on the Xeon, with 37–45% less peak memory on the documents above 64 KiB (`records` 12.3 → 6.8 MB); with `ensure_ascii=False` the gains are similar (15–43%), except on `unicode` (from 9% less to 1% more); decoding takes 3–19% and 3–16% less, except for `canada`, which takes 1–3% more on both machines (1.9% more instructions since `a88a033`, 1.2% from the borrowed references in `loads`, which make most other documents faster).
+- **From 0.2.0 to 0.3.0**, measured with [`bench/layouts.py`](#comparing-two-versions-over-several-layouts) on both machines: `v0.2.0` (`0f82d35`) against `8a5d65c` (the library since changed by at most 0.5% in instructions per call, `bench/instructions.py`), 5 code layouts each; change of the median cycles and instructions per call, and the larger of the two versions' spreads between layouts:
 
 | operation | dataset | Zen 2: cycles | instructions | spread | Xeon: cycles | instructions | spread |
 |---|---|---:|---:|---:|---:|---:|---:|
@@ -513,7 +514,7 @@ Faster on both machines: decoding `canada` (3–4%) and `twitter` (5–7%) and e
 - SIMD UTF-8 → UCS transcoding for non-ASCII strings in `bytes` input, in a small audited module outside the `unsafe`-free core. SIMD string scanning and escaping (SSE2/AVX2/NEON) can gain less: scanning is 4–7% of decoding time in profiles of the datasets.
 - Lower per-item overhead in the encoder, which executed 1.6–1.9× as many instructions as orjson in 0.2.0. It runs at about three instructions per cycle with almost no mispredictions, so only fewer instructions help; most of the remaining cost is C-API calls (see the analysis below).
 
-Measured and kept since 0.2.0 (all included in the run above), each against the commit before it (`perf stat` on CPU 5, cycles per call, median of 5 runs, unless noted):
+Measured and kept from 0.2.0 to 0.3.0 (all included in the run above), each against the commit before it (`perf stat` on CPU 5, cycles per call, median of 5 runs, unless noted):
 
 - `loads(bytes)` checks UTF-8 only while creating strings (CPython's decoder checks them anyway) instead of in a separate pass over the whole input first: `unicode` 33% fewer cycles (27% fewer instructions), `twitter` 5%, `citm_catalog` 3%, `canada` and `small` 2%, `records` 0.4%.
 - Float formatting chooses between the shortest digits and one digit more with a mask instead of a branch: which one applies depends on the digits (about every other value of `canada`), so the branch was mispredicted 0.5 times per float. `shortest_decimal` alone: 15% fewer cycles on `canada`'s floats, 11% on `records`', 21% on random bit patterns (a Rust microbenchmark over the dataset's values); `dumps`: `canada` 3.5% fewer cycles, `records` 1.1%, others unchanged.
@@ -525,7 +526,7 @@ Measured and kept since 0.2.0 (all included in the run above), each against the 
 - The value cache's table is recycled between calls in a slot of its own that only documents using the cache touch, instead of together with the key cache's buffers on every call: decoding `small` took 2–3% more time than in 0.2.0 after the value cache was added, now 1–1.5% (benchmark worker); `perf stat`: 2–3% fewer cycles.
 - Number parsing reads up to eight digits per step, also when fewer than eight follow (one load: the digits up to the first non-digit, moved to the end of the word behind '0's, converted with the eight-digit SWAR), instead of eight at a time and the rest one by one. `canada`'s floats end in about seven digits after the first group of eight: 4% fewer instructions and 8% fewer cycles (fixed code alignment); `citm_catalog`'s 9-digit integers take a second step for their last digit: 3% more instructions, cycles unchanged; other datasets within ±1% instructions, 1–3% fewer cycles.
 
-Measured and kept since the run above (not yet in the published tables):
+Measured and kept since 0.3.0 (all included in the run above):
 
 - Short keys (up to 15 bytes without escapes; from a `str` in Latin-1, UCS-2 or UCS-4 if ASCII) are found with two 8-byte loads instead of the scanning loop and handed to the key caches as two words, which now hold each key's length and first 16 bytes, so that a hit compares two words instead of calling `memcmp` (longer keys are still compared byte by byte). `bench/layouts.py`, 5 layouts each, cycles on Zen 2 / Xeon: `small` (decoding) 11.7% / 9.6% fewer, `records` 6.7% / 6.9%, `citm_catalog` as `str` 5.8% / 5.8%, `twitter` from `bytes` 4.1% / 5.8%; `canada` −2.0% / +0.7% (spread between layouts 6.5% / 3.4%); instructions 3–12% fewer on these cases.
 - Strings of a UCS-2 or UCS-4 `str` are scanned four words (16 or 8 characters) per loop iteration with one branch: decoding `twitter` as `str` (UCS-4) 18% fewer instructions (Callgrind), 2.4% less time; its remaining time is spent creating the strings.
