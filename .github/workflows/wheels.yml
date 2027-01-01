@@ -17,6 +17,7 @@ on:
       - setup.py
       - pyproject.toml
       - MANIFEST.in
+      - crossbin.toml
       - Cargo.toml
       - Cargo.lock
       - crates/*/Cargo.toml
@@ -99,6 +100,21 @@ jobs:
           path: wheelhouse/*.whl
           if-no-files-found: error
 
+  # The tests run on current systems only. This reads from the libraries which
+  # systems they need at least, without running them (limits: crossbin.toml),
+  # and fails if the wheel for a system is missing.
+  crossbin:
+    name: Oldest supported systems (crossbin)
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: "wheels-*", path: dist, merge-multiple: true }
+      - uses: eseifert/crossbin@2e62b1433bdbcb2c074581ab7255ca1f86dcb442 # v0.8.0
+        with: { path: dist, strict: "true" }
+
   sdist:
     name: Source distribution
     runs-on: ubuntu-latest
@@ -165,7 +181,7 @@ jobs:
   pypi:
     name: Publish to PyPI
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [version, build, sdist, test]
+    needs: [version, build, crossbin, sdist, test]
     runs-on: ubuntu-latest
     environment: { name: pypi, url: "https://pypi.org/project/esjson/" }
     permissions:
@@ -180,7 +196,7 @@ jobs:
   crates:
     name: Publish to crates.io
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [version, build, sdist, test]
+    needs: [version, build, crossbin, sdist, test]
     runs-on: ubuntu-latest
     environment: { name: crates-io, url: "https://crates.io/crates/esjson-core" }
     permissions:

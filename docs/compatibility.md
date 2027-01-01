@@ -15,6 +15,20 @@
 
 Other Python implementations (PyPy, GraalPy) get the pure stdlib fallback (`esjson.NATIVE is False`), as do subinterpreters.
 
+## Supported systems
+
+The oldest systems on which the wheels run. Python itself may need a newer one.
+
+| wheel | oldest system | needs from the system |
+|---|---|---|
+| `manylinux_2_28` (x86-64, ARM64) | Linux with glibc 2.28 (Debian 10, RHEL 8, Ubuntu 18.10) | glibc, `libgcc_s.so.1` |
+| `musllinux_1_2` (x86-64, ARM64) | Linux with musl 1.2 (Alpine 3.13) | musl (`libgcc_s` is in the wheel) |
+| `macosx_10_13_x86_64` | macOS 10.13 | `libSystem` |
+| `macosx_11_0_arm64` | macOS 11.0 | `libSystem` |
+| `win_amd64`, `win_arm64` | Windows 10 1809, Windows Server 2019 (10.0.17763) | `vcruntime140.dll`, which Python for Windows brings along |
+
+Before each release, [crossbin](https://github.com/eseifert/crossbin) checks the built wheels against these limits ([`crossbin.toml`](../crossbin.toml)) and that no system is missing; the wheels of 0.3.0 pass. It reads the libraries without running them, so it has limits of its own: on Windows, 58 imported functions have no documented minimum version, and on macOS it cannot tell whether the oldest version has every system function that the library uses. The tests of the installed wheels run on the current systems of GitHub's runners only.
+
 ## What is identical
 
 Verified by the differential test-suite (`tests/python`) on every version above, against the stdlib of the interpreter running the tests:

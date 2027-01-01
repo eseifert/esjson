@@ -7,14 +7,15 @@ flowchart LR
     tag(["signed tag vX.Y.Z"])
     version["<b>version</b><br/>tag signed and verified by GitHub,<br/>commit on main,<br/>version strings agree,<br/>changelog section dated"]
     build["<b>build</b><br/>8 wheels (cibuildwheel),<br/>each tested and checked<br/>by check_wheel.py"]
+    crossbin["<b>crossbin</b><br/>all systems present,<br/>none needs a newer one<br/>than documented"]
     sdist["<b>sdist</b><br/>a wheel built from<br/>the sdist alone, tested"]
     test["<b>test</b><br/>installed wheels on 3.10,<br/>3.15 and 3.15t, every<br/>OS and architecture:<br/>tests, fallback mode,<br/>test_json, the published<br/>compatibility checks"]
     pypi["<b>PyPI</b><br/>trusted publishing,<br/>attestations"]
     crates["<b>crates.io</b><br/>trusted publishing"]
     release["<b>GitHub release</b><br/>changelog section,<br/>wheels and sdist"]
     tag --> version & build & sdist
-    build --> test
-    version & sdist & test --> pypi & crates
+    build --> test & crossbin
+    version & crossbin & sdist & test --> pypi & crates
     pypi & crates --> release
 ```
 
@@ -28,6 +29,10 @@ The same workflow runs without publishing on pull requests that touch packaging 
 4. Check and tag the release commit on `main`: `scripts/release.py check --tag vX.Y.Z`, then `git tag -s vX.Y.Z -m "esjson X.Y.Z"` and `git push origin vX.Y.Z`.
 5. Afterwards, look at the PyPI page, crates.io, docs.rs and the GitHub release.
 
+## Oldest supported systems
+
+The job `crossbin` checks the wheels of all platforms together against [`crossbin.toml`](../crossbin.toml): the oldest Windows, macOS and glibc versions they may need, and that each system has a wheel. To check wheels locally, run `crossbin check --strict DIR` in the repository; `crossbin explain RULE` tells more about a finding. If a limit has to change, for example because a new Rust version drops an old system, change `crossbin.toml`, the table in [docs/compatibility.md](compatibility.md#supported-systems) and the installation section of the README together, and add a changelog entry.
+
 ## One-time setup
 
 * **Signing key**: the `version` job rejects lightweight tags and tags whose signature GitHub did not verify. Sign with a GPG or SSH key that is registered as a *signing* key on your GitHub account, with a tagger email that is a verified address of that account (`git config tag.gpgSign true` signs every tag).
@@ -38,6 +43,6 @@ The same workflow runs without publishing on pull requests that touch packaging 
 
 ## When something fails
 
-* Before anything is published (jobs `version`, `build`, `sdist`, `test`): delete the tag (`git push --delete origin vX.Y.Z` and `git tag -d vX.Y.Z`), fix the problem on `main`, and tag again.
+* Before anything is published (jobs `version`, `build`, `crossbin`, `sdist`, `test`): delete the tag (`git push --delete origin vX.Y.Z` and `git tag -d vX.Y.Z`), fix the problem on `main`, and tag again.
 * After a partial upload: re-run the failed jobs. PyPI skips files it already has, and the `crates` job skips published crate versions.
 * Published versions cannot be replaced on PyPI or crates.io. Fix a broken release with a new patch release and yank the broken one (`cargo yank`, and "Yank" on PyPI).

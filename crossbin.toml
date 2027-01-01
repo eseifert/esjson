@@ -1,0 +1,17 @@
+# The oldest systems that the wheels have to run on, checked by crossbin
+# (https://github.com/eseifert/crossbin) before a release: the job "crossbin"
+# in .github/workflows/wheels.yml, or `crossbin check --strict DIR` here.
+# Documented in docs/compatibility.md ("Supported systems"); change both.
+min-windows = "10.0.17763" # Windows 10 1809, Windows Server 2019
+min-macos = "10.13"        # Intel; the first macOS for ARM64 is 11.0
+min-glibc = "2.28"         # manylinux_2_28
+
+# A release without a wheel for one of these is not complete.
+contains = [
+    "linux-x86_64",
+    "linux-arm64",
+    "macos-x86_64",
+    "macos-arm64",
+    "windows-x86_64",
+    "windows-arm64",
+]

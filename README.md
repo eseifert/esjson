@@ -54,7 +54,7 @@ pip install esjson            # wheels: Linux (glibc, musl), macOS, Windows; x86
 pip install .                 # from a source checkout (needs a Rust toolchain)
 ```
 
-Other platforms build from the source distribution, which needs Rust 1.85 or newer. The Rust crates are on crates.io: [`esjson-core`](https://crates.io/crates/esjson-core) (parser, serializer and DOM, no `unsafe`) and [`esjson-capi`](https://crates.io/crates/esjson-capi) (the C library).
+The wheels run on these systems or newer ones: Linux with glibc 2.28 or musl 1.2, macOS 10.13 (Intel) or 11.0 (Apple silicon), Windows 10 1809 or Windows Server 2019 ([details](docs/compatibility.md#supported-systems)). Other platforms build from the source distribution, which needs Rust 1.85 or newer. The Rust crates are on crates.io: [`esjson-core`](https://crates.io/crates/esjson-core) (parser, serializer and DOM, no `unsafe`) and [`esjson-capi`](https://crates.io/crates/esjson-capi) (the C library).
 
 ## Usage
 

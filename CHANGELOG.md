@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Added
 
 - `bench/summarize.py --score`: one overall speed score per tool (geometric mean of speed-ups over `json`); table in docs/benchmarks.md.
+- Oldest supported systems documented (glibc 2.28, musl 1.2, macOS 10.13/11.0, Windows 10 1809); crossbin checks every release's wheels for them.
 - Benchmarks by document size, 16 B to 4 MiB (`bench/run.py --datasets sizes`, `bench/summarize.py --sizes`).
 
 ### Changed
