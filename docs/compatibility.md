@@ -27,7 +27,7 @@ The oldest systems on which the wheels run. Python itself may need a newer one.
 | `macosx_11_0_arm64` | macOS 11.0 | `libSystem` |
 | `win_amd64`, `win_arm64` | Windows 10 1809, Windows Server 2019 (10.0.17763) | `vcruntime140.dll`, which Python for Windows brings along |
 
-Before each release, [crossbin](https://github.com/eseifert/crossbin) checks the built wheels against these limits ([`crossbin.toml`](../crossbin.toml)) and that no system is missing; the wheels of 0.3.0 pass. It reads the libraries without running them, so it has limits of its own: on Windows, 58 imported functions have no documented minimum version, and on macOS it cannot tell whether the oldest version has every system function that the library uses. The tests of the installed wheels run on the current systems of GitHub's runners only.
+Before each release, [crossbin](https://github.com/eseifert/crossbin) checks the built wheels against these limits ([`crossbin.toml`](../crossbin.toml)) and that no system is missing; the wheels of 0.3.0 pass. It reads the libraries without running them, so it has limits of its own: on Windows, some imported functions have no documented minimum version (58 in the two wheels of 0.3.0), and on macOS it cannot tell whether the oldest version has every system function that the library uses. The tests of the installed wheels run on the current systems of GitHub's runners only.
 
 ## What is identical
 

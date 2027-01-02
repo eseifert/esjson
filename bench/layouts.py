@@ -121,9 +121,19 @@ def build(args) -> int:
     return 0
 
 
-def loop(lib: str, op: str, dataset: str, n: int, python_dir: str = "") -> None:
+def loop(lib: str, op: str, dataset: str, n: int, python_dir: str = "", shift: int = 0) -> None:
     """The measured process: n calls on the same input (layout effects are
     compared, so caches inside the inputs do not matter here)."""
+    # The input is made before esjson is imported, so that its objects have
+    # the same addresses for every version in runs without address
+    # randomization (bench/instructions.py): the encoder's key cache is
+    # indexed by them. `shift` moves them, by objects of every small size.
+    hold = [bytes(size) for size in range(1, 256, 8) for _ in range(37 * shift)]
+    with open(datasets.ensure(verbose=False)[dataset], "rb") as f:
+        raw = f.read()
+    arg = raw.decode() if op == "loads_str" else raw if op == "loads_bytes" else json.loads(raw)
+    del hold
+
     os.environ["ESJSON_LIBRARY"] = lib
     # The esjson package that goes with the library (the library checks the
     # package's ABI version).
@@ -132,16 +142,7 @@ def loop(lib: str, op: str, dataset: str, n: int, python_dir: str = "") -> None:
 
     if not esjson.NATIVE:
         sys.exit(f"{lib} was not loaded")
-    with open(datasets.ensure(verbose=False)[dataset], "rb") as f:
-        raw = f.read()
-    if op == "loads_str":
-        fn, arg = esjson.loads, raw.decode()
-    elif op == "loads_bytes":
-        fn, arg = esjson.loads, raw
-    elif op == "dumps_str":
-        fn, arg = esjson.dumps, json.loads(raw)
-    else:
-        fn, arg = esjson.dumpb, json.loads(raw)
+    fn = esjson.loads if op.startswith("loads") else esjson.dumps if op == "dumps_str" else esjson.dumpb
     for _ in range(n):
         fn(arg)
 
@@ -245,12 +246,13 @@ def main() -> int:
     lp.add_argument("dataset")
     lp.add_argument("n", type=int)
     lp.add_argument("--python-dir", default="", help="esjson package matching the library (default: this checkout's)")
+    lp.add_argument("--shift", type=int, default=0, help="move the input's objects in memory")
     args = ap.parse_args()
     if args.cmd == "build":
         return build(args)
     if args.cmd == "measure":
         return measure(args)
-    loop(args.lib, args.op, args.dataset, args.n, args.python_dir)
+    loop(args.lib, args.op, args.dataset, args.n, args.python_dir, args.shift)
     return 0
 
 

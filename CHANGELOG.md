@@ -25,6 +25,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - `dumps`/`dumpb` check nested containers for cycles through a filter and keep less state per container: `records.json` 5%, `canada.json` 3% faster.
 - `dumps`/`dumpb` read ints below 2⁶⁰ in place (before: below 2³⁰): `records.json` 13%, `citm_catalog.json` 5% faster.
 - `dumps`/`dumpb` keep the written form of repeated dict keys for the rest of a call: `records.json` 7%, `twitter.json` 2% faster.
+- `dumps`/`dumpb` lose fewer written keys to collisions and stop keeping them where keys do not repeat: `twitter.json` 3%, such documents 18–28% faster.
 - `dumps`/`dumpb` write each `\uXXXX` escape with one store from a table of hex pairs: `unicode.json` 5–9%, `twitter.json` 5–7% faster.
 
 ### Fixed

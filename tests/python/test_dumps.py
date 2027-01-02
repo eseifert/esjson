@@ -7,6 +7,7 @@ import io
 import json
 import math
 import random
+import sysconfig
 
 import pytest
 from hypothesis import given, settings
@@ -462,36 +463,66 @@ def test_nested_errors_and_keys(check_dumps):
     check_dumps([[[n]]], default=lambda o: [[o]])
 
 
-def test_written_keys_are_never_confused():
+@pytest.mark.parametrize("distinct", [7, 100, 300])
+def test_written_keys_are_never_confused(distinct):
     # Written keys are cached by object address within one call, from the
-    # 8th dict on (dumps/lean.rs). default() frees keys that were already
-    # written and makes new ones of the same size, which the allocator puts
-    # at the freed addresses: they must not be taken for the old ones. Also
-    # more keys than slots.
+    # 8th dict on (dumps/lean.rs), as long as most keys are found there: the
+    # dicts share their key objects. default() frees all of them and makes
+    # new ones of the same size, which the allocator puts at the freed
+    # addresses: they must not be taken for the old ones. With 300 keys there
+    # are more than slots.
+    def keys(letter):
+        return ["".join([letter, str(i).zfill(3)]) for i in range(distinct)]
+
     def run(dumps, **kw):
-        rows = [{"".join(["a", str(i % 7), str(j).zfill(2)]): j for j in range(40)} for i in range(200)]
+        reused = []
 
         class Hook:
             pass
 
         def evil(o):
-            for r in rows[:100]:
-                r.clear()  # frees their (written) keys
-            for r in rows[101:]:
-                items = list(r.values())
-                r.clear()
-                for j, v in enumerate(items):
-                    r["".join(["b", str(j % 7), str(j).zfill(2)])] = v
+            old = {id(k) for k in rows[0]}
+            for r in rows:
+                if type(r) is dict:
+                    r.clear()  # the last references to the (written) keys
+            new = keys("b")
+            reused.append(sum(id(k) in old for k in new))
+            for r in rows[51:]:
+                r.update(zip(new, range(distinct), strict=True))
             return None
 
-        rows.insert(100, {"hook": Hook()})
-        return outcome(dumps, rows, default=evil, **kw)
+        rows = [dict(zip(ks, range(distinct), strict=True)) for ks in [keys("a")] for _ in range(100)]
+        rows.insert(50, [Hook()])
+        return outcome(dumps, rows, default=evil, **kw), reused[0]
 
     for kw in ({}, {"separators": (",", ":")}, {"ensure_ascii": False}):
-        expected = run(json.dumps, **kw)
+        expected, _ = run(json.dumps, **kw)
         assert expected[0] == "ok"
-        assert run(esjson.dumps, **kw) == expected
-        assert run(esjson.dumpb, **kw) == ("ok", expected[1].encode())
+        result, reused = run(esjson.dumps, **kw)
+        assert result == expected
+        if not sysconfig.get_config_var("Py_GIL_DISABLED"):
+            assert reused  # else the test shows nothing
+        assert run(esjson.dumpb, **kw)[0] == ("ok", expected[1].encode())
+
+
+@pytest.mark.parametrize("distinct", [1, 40, 100, 129, 300])
+def test_many_distinct_keys(distinct, check_dumps):
+    # More keys than the cache of written keys has slots: entries are replaced
+    # all the time, in dicts that share their key objects.
+    keys = [f"k{i}" + "x" * (i % 31) for i in range(distinct)]
+    rows = [{k: i for i, k in enumerate(keys[r % 7 :] + keys[: r % 7])} for r in range(30)]
+    check_dumps(rows)
+    check_dumps(rows, separators=(",", ":"))
+
+
+def test_keys_that_never_repeat(check_dumps):
+    # The cache of written keys is dropped when it finds too few keys (after
+    # 256 new ones) and made again 1024 dicts later: unique keys, then
+    # repeated ones, through several such rounds, flat and nested.
+    unique = [{f"u{i}_{j}": j for j in range(5)} for i in range(400)]
+    repeated = [{"id": i, "name": "n", "tags": [], "sub": {"id": i}} for i in range(1500)]
+    check_dumps(unique + repeated + unique + repeated + unique)
+    check_dumps({f"user{i}": {f"friend{i}_{j}": {"since": j} for j in range(i % 4)} for i in range(3000)})
 
 
 def test_dict_resized_during_dumps():
