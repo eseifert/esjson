@@ -187,24 +187,24 @@ Six datasets, both machines (the runs of the tables above, esjson at `04b97fc`):
 |  | yyjson | – | 1.57× | 1.36× | – | 1.47× | 1.35× |
 |  | pysimdjson | – | 1.60× | – | – | 1.64× | – |
 
-The [size classes](#by-document-size) (15 documents from 9 B to 4 MiB, 8 of them below 4 KiB, so per-call costs weigh more), Zen 2, esjson at `c5e3864`:
+The [size classes](#by-document-size) (15 documents from 9 B to 4 MiB, 8 of them below 4 KiB, so per-call costs weigh more), both machines, runs of 2027-01-02, esjson at `04b97fc`:
 
-| rank | library | Ryzen 7 4800H: overall | decoding | encoding |
-|---:|---|---:|---:|---:|
-| 1 | yjson | **7.95×** | 4.28× | **14.77×** |
-| 2 | ssrjson | 7.83× | **4.62×** | 13.27× |
-| 3 | pyrjson | 7.73× | 4.29× | 13.92× |
-| 4 | fastsimdjson | 6.62× | 4.21× | 10.43× |
-| 5 | orjson | 6.31× | 3.61× | 11.03× |
-| 6 | msgspec | 5.98× | 3.86× | 9.27× |
-| 7 | **esjson** | 4.76× | 3.03× | 7.48× |
-| 8 | ujson | 2.24× | 1.95× | 2.57× |
-| 9 | yyjson | 1.68× | 1.42× | 1.98× |
-| 10 | rapidjson | 1.60× | 1.42× | 1.81× |
-| 11 | simplejson | 0.75× | 0.97× | 0.58× |
-|  | pysimdjson | – | 1.62× | – |
+| rank | library | Ryzen 7 4800H: overall | decoding | encoding | Xeon E5-2640 v4: overall | decoding | encoding |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 1 | yjson | **7.97×** | 4.26× | **14.91×** | **7.57×** | 4.11× | **13.94×** |
+| 2 | ssrjson | 7.68× | **4.56×** | 12.94× | 7.31× | **4.38×** | 12.19× |
+| 3 | pyrjson | 7.64× | 4.19× | 13.92× | 7.12× | 3.92× | 12.92× |
+| 4 | fastsimdjson | 6.54× | 4.12× | 10.37× | 6.25× | 3.98× | 9.81× |
+| 5 | orjson | 6.18× | 3.52× | 10.85× | 6.08× | 3.45× | 10.72× |
+| 6 | msgspec | 5.80× | 3.73× | 9.02× | 5.69× | 3.72× | 8.71× |
+| 7 | **esjson** | 5.62× | 3.02× | 10.45× | 5.31× | 2.96× | 9.56× |
+| 8 | ujson | 2.19× | 1.91× | 2.52× | 2.21× | 1.84× | 2.66× |
+| 9 | yyjson | 1.66× | 1.39× | 1.98× | 1.56× | 1.31× | 1.86× |
+| 10 | rapidjson | 1.57× | 1.38× | 1.77× | 1.75× | 1.61× | 1.90× |
+| 11 | simplejson | 0.75× | 0.96× | 0.59× | 0.79× | 1.00× | 0.62× |
+|  | pysimdjson | – | 1.59× | – | – | 1.76× | – |
 
-esjson ranks sixth on the six datasets on both machines (level with msgspec) and seventh on the size classes: its decoding is in the middle of the fast tools (ahead of yjson, orjson and msgspec on the six datasets), its encoding the slowest of them (`dumpb()`). The changes since these runs (Żmij floats, borrowed references in `loads`, direct output, keyword arguments; see [Measured and kept](#planned-optimizations)) are not in them; a quick run of 9 tools on Zen 2 at `4b16755` (one process per case, not under the published conditions) scored esjson 4.00× overall (decoding 2.64×, encoding 6.07×), sixth, ahead of msgspec (3.68×), behind orjson (4.15×). Reaching the top three would take an encoder about 1.6× as fast.
+esjson ranks fifth on the six datasets on both machines, ahead of orjson and msgspec, and seventh on the size classes, where small documents weigh more, just behind msgspec. On the six datasets its decoding is third (Zen 2) and fourth (Xeon, level with pyrjson); on the size classes it is the slowest of the seven fast tools (3.0× of `json`, the others 3.4–4.6×), because of its higher cost per call and per value in small documents. Its encoding is fifth on the six datasets on both machines, and fifth (Zen 2) and sixth (Xeon) on the size classes, close to fastsimdjson. Reaching the top three on the six datasets would take an encoder or a decoder about 1.2× as fast.
 
 ### AMD Ryzen 7 4800H (Zen 2)
 
@@ -409,80 +409,80 @@ Peak memory agrees with the laptop's within 0.1 MB for esjson and 0.5 MB for eve
 
 ### By document size
 
-Time per call on the [size classes](#datasets) (16 B to 4 MiB of API-style records; the header shows each document's actual size), every tool, on the AMD Ryzen 7 4800H under the conditions above (run of 2026-12-20, esjson at `c5e3864`, which formats floats with Schubfach and checks the output of `dumps` like 0.3.0; competitor versions as in the other tables). The last row of each table is esjson's rank among all tools (bold: among the three fastest) and its speed-up over `json`; encoding to `bytes` ranks esjson's `ensure_ascii=False` variant, the output convention of the other tools. Report: [`…ryzen7-4800h…c5e3864-sizes.md`](../bench/results/2026-12-20-ryzen7-4800h-cpython3.14-c5e3864-sizes.md); regenerate the tables with `bench/summarize.py --sizes`. For the smallest documents the times include the timing loop's own cost (about 20 ns per call, the same for every tool).
+Time per call on the [size classes](#datasets) (16 B to 4 MiB of API-style records; the header shows each document's actual size), every tool, on the AMD Ryzen 7 4800H under the conditions above (run of 2027-01-02, esjson at `04b97fc`, load average 1.4 on average, at most 2.3; competitor versions as in the other tables). The last row of each table is esjson's rank among all tools (bold: among the three fastest) and its speed-up over `json`; encoding to `bytes` ranks esjson's `ensure_ascii=False` variant, the output convention of the other tools. Reports: [`…ryzen7-4800h…04b97fc-sizes.md`](../bench/results/2027-01-02-ryzen7-4800h-cpython3.14-04b97fc-sizes.md) and, for the Xeon, whose results are similar, [`…xeon-e5-2640v4…04b97fc-sizes.md`](../bench/results/2027-01-02-xeon-e5-2640v4-cpython3.14-04b97fc-sizes.md); regenerate the tables with `bench/summarize.py --sizes`. For the smallest documents the times include the timing loop's own cost (about 20 ns per call, the same for every tool).
 
 **`loads(str)`** — time per call by document size
 
 | library | 9 B | 21 B | 37 B | 105 B | 216 B | 472 B | 784 B | 2 KiB | 4 KiB | 8 KiB | 16 KiB | 64 KiB | 256 KiB | 1024 KiB | 4 MiB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **esjson** | 297 ns | 359 ns | 464 ns | 1.09 µs | 1.63 µs | 3.39 µs | 5.16 µs | 11.8 µs | 25 µs | 52.6 µs | 108 µs | 450 µs | 1.93 ms | 7.88 ms | 37.6 ms |
-| fastsimdjson | 237 ns | 280 ns | 367 ns | 714 ns | 1.25 µs | 2.39 µs | 3.78 µs | 8.22 µs | 17.4 µs | 36.1 µs | 72.9 µs | 332 µs | **1.4 ms** | **6.28 ms** | **25.2 ms** |
-| json | 1.94 µs | 2.12 µs | 2.51 µs | 3.67 µs | 5.16 µs | 8.79 µs | 13.1 µs | 27.5 µs | 55.8 µs | 114 µs | 229 µs | 943 µs | 3.98 ms | 16.6 ms | 76.1 ms |
-| msgspec | 158 ns | 202 ns | 290 ns | 788 ns | 1.28 µs | 2.58 µs | 4.32 µs | 9.84 µs | 21.3 µs | 42.1 µs | 90.4 µs | 384 µs | 1.77 ms | 7.43 ms | 37.9 ms |
-| orjson | 234 ns | 297 ns | 381 ns | 861 ns | 1.32 µs | 2.63 µs | 4.33 µs | 9.48 µs | 19.8 µs | 39.5 µs | 83.3 µs | 361 µs | 1.73 ms | 7.56 ms | 45.6 ms |
-| pyrjson | 171 ns | 215 ns | 316 ns | 712 ns | 1.16 µs | **2.19 µs** | 3.65 µs | 8.22 µs | 17.8 µs | 34.1 µs | 71 µs | 308 µs | 1.57 ms | 6.82 ms | 37 ms |
-| pysimdjson | 1.35 µs | 1.47 µs | 1.69 µs | 2.53 µs | 3.49 µs | 5.56 µs | 8.3 µs | 16.8 µs | 33.9 µs | 67.1 µs | 137 µs | 578 µs | 2.6 ms | 12 ms | 60.4 ms |
-| rapidjson | 675 ns | 810 ns | 1.11 µs | 2.22 µs | 3.71 µs | 6.97 µs | 11.4 µs | 25.1 µs | 52.4 µs | 107 µs | 218 µs | 896 µs | 3.82 ms | 15.5 ms | 70.4 ms |
-| simplejson | 2.38 µs | 2.51 µs | 2.9 µs | 4.1 µs | 5.72 µs | 9.59 µs | 14.6 µs | 29.4 µs | 60.7 µs | 121 µs | 244 µs | 995 µs | 4.22 ms | 17.1 ms | 78.9 ms |
-| ssrjson | **138 ns** | **187 ns** | **255 ns** | **607 ns** | **1.01 µs** | 2.21 µs | **3.42 µs** | **7.4 µs** | **16 µs** | **33.4 µs** | **68.6 µs** | **304 µs** | 1.55 ms | 6.73 ms | 38.9 ms |
-| ujson | 815 ns | 914 ns | 1.16 µs | 1.91 µs | 2.85 µs | 5.62 µs | 8.15 µs | 17.9 µs | 36.6 µs | 72.6 µs | 149 µs | 635 µs | 2.78 ms | 12.7 ms | 63.5 ms |
-| yjson | 149 ns | 191 ns | 285 ns | 720 ns | 1.16 µs | 2.32 µs | 3.87 µs | 8.7 µs | 18.4 µs | 37.9 µs | 78.6 µs | 331 µs | 1.6 ms | 6.95 ms | 38.5 ms |
-| yyjson | 679 ns | 844 ns | 1.1 µs | 2.27 µs | 3.65 µs | 7.33 µs | 11.4 µs | 25.3 µs | 53.3 µs | 105 µs | 214 µs | 902 µs | 3.76 ms | 16 ms | 76.1 ms |
-| **esjson**: rank · vs `json` | 7/13 · 6.5× | 7/13 · 5.9× | 7/13 · 5.4× | 7/13 · 3.4× | 7/13 · 3.2× | 7/13 · 2.6× | 7/13 · 2.5× | 7/13 · 2.3× | 7/13 · 2.2× | 7/13 · 2.2× | 7/13 · 2.1× | 7/13 · 2.1× | 7/13 · 2.1× | 7/13 · 2.1× | **3/13 · 2.0×** |
+| **esjson** | 314 ns | 379 ns | 487 ns | 1.04 µs | 1.58 µs | 3.11 µs | 5.28 µs | 11.3 µs | 23.9 µs | 50.4 µs | 104 µs | 435 µs | 1.82 ms | 7.57 ms | 36 ms |
+| fastsimdjson | 248 ns | 288 ns | 377 ns | 734 ns | 1.23 µs | 2.26 µs | 3.9 µs | 8.35 µs | 17.3 µs | 34.9 µs | 75.9 µs | 323 µs | **1.37 ms** | **6.04 ms** | **25.1 ms** |
+| json | 1.92 µs | 2.09 µs | 2.46 µs | 3.64 µs | 5.12 µs | 8.32 µs | 13.2 µs | 27.8 µs | 54.7 µs | 111 µs | 222 µs | 926 µs | 3.84 ms | 15.9 ms | 73.9 ms |
+| msgspec | 166 ns | 219 ns | 327 ns | 834 ns | 1.28 µs | 2.52 µs | 4.44 µs | 10.1 µs | 20.9 µs | 42.8 µs | 89.1 µs | 388 µs | 1.79 ms | 7.37 ms | 38.1 ms |
+| orjson | 253 ns | 307 ns | 392 ns | 898 ns | 1.32 µs | 2.45 µs | 4.39 µs | 9.62 µs | 19.5 µs | 39.5 µs | 82.8 µs | 352 µs | 1.71 ms | 7.49 ms | 45.3 ms |
+| pyrjson | 178 ns | 222 ns | 332 ns | 726 ns | 1.12 µs | 2.12 µs | 3.66 µs | 8.17 µs | 16.8 µs | 34.5 µs | 72.9 µs | 309 µs | 1.55 ms | 6.75 ms | 36.8 ms |
+| pysimdjson | 1.37 µs | 1.5 µs | 1.74 µs | 2.54 µs | 3.38 µs | 5.38 µs | 8.28 µs | 17.1 µs | 34.1 µs | 67.6 µs | 136 µs | 580 µs | 2.57 ms | 11.7 ms | 60.2 ms |
+| rapidjson | 713 ns | 846 ns | 1.15 µs | 2.2 µs | 3.56 µs | 6.82 µs | 11.4 µs | 25.4 µs | 53.1 µs | 108 µs | 219 µs | 892 µs | 3.81 ms | 15.4 ms | 70.1 ms |
+| simplejson | 2.34 µs | 2.5 µs | 2.9 µs | 4.04 µs | 5.57 µs | 9.08 µs | 14.3 µs | 30.1 µs | 59.7 µs | 119 µs | 245 µs | 975 µs | 4.13 ms | 16.7 ms | 78.6 ms |
+| ssrjson | **139 ns** | **191 ns** | **261 ns** | **608 ns** | **993 ns** | **2.08 µs** | **3.39 µs** | **7.73 µs** | **15.9 µs** | **32.9 µs** | **68.3 µs** | **306 µs** | 1.58 ms | 6.73 ms | 38.3 ms |
+| ujson | 839 ns | 940 ns | 1.16 µs | 1.93 µs | 2.82 µs | 5.25 µs | 8.25 µs | 18.2 µs | 36.5 µs | 71.7 µs | 148 µs | 627 µs | 2.74 ms | 12.5 ms | 63.7 ms |
+| yjson | 150 ns | 191 ns | 282 ns | 734 ns | 1.12 µs | 2.19 µs | 3.77 µs | 8.48 µs | 18 µs | 36.4 µs | 77.2 µs | 330 µs | 1.59 ms | 6.69 ms | 38.1 ms |
+| yyjson | 705 ns | 879 ns | 1.17 µs | 2.28 µs | 3.59 µs | 7.01 µs | 11.5 µs | 25.4 µs | 52.1 µs | 106 µs | 214 µs | 892 µs | 3.67 ms | 16.4 ms | 75.5 ms |
+| **esjson**: rank · vs `json` | 7/13 · 6.1× | 7/13 · 5.5× | 7/13 · 5.1× | 7/13 · 3.5× | 7/13 · 3.2× | 7/13 · 2.7× | 7/13 · 2.5× | 7/13 · 2.4× | 7/13 · 2.3× | 7/13 · 2.2× | 7/13 · 2.1× | 7/13 · 2.1× | 7/13 · 2.1× | 7/13 · 2.1× | **2/13 · 2.1×** |
 
 **`loads(bytes)`** — time per call by document size
 
 | library | 9 B | 21 B | 37 B | 105 B | 216 B | 472 B | 784 B | 2 KiB | 4 KiB | 8 KiB | 16 KiB | 64 KiB | 256 KiB | 1024 KiB | 4 MiB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **esjson** | 303 ns | 356 ns | 473 ns | 1.1 µs | 1.68 µs | 3.31 µs | 5.27 µs | 11.8 µs | 24.3 µs | 52.3 µs | 108 µs | 451 µs | 1.9 ms | 7.86 ms | 37 ms |
-| fastsimdjson | 234 ns | 272 ns | 363 ns | 701 ns | 1.23 µs | 2.22 µs | 3.79 µs | 8.36 µs | 17.3 µs | 34.8 µs | 73.6 µs | 332 µs | **1.4 ms** | **6.2 ms** | **25.1 ms** |
-| json | 2.93 µs | 3.09 µs | 3.47 µs | 4.63 µs | 6.31 µs | 10 µs | 14.5 µs | 29 µs | 57.8 µs | 114 µs | 236 µs | 954 µs | 3.99 ms | 16.6 ms | 76.5 ms |
-| msgspec | 168 ns | 216 ns | 305 ns | 795 ns | 1.31 µs | 2.52 µs | 4.28 µs | 9.8 µs | 20.9 µs | 43.1 µs | 89.4 µs | 385 µs | 1.81 ms | 7.45 ms | 38.6 ms |
-| orjson | 244 ns | 317 ns | 400 ns | 882 ns | 1.36 µs | 2.43 µs | 4.32 µs | 9.31 µs | 19.8 µs | 39.6 µs | 81.7 µs | 358 µs | 1.76 ms | 7.49 ms | 46.5 ms |
-| pyrjson | 190 ns | 229 ns | 327 ns | 726 ns | 1.19 µs | 2.17 µs | 3.55 µs | 8.38 µs | 17.1 µs | 34.6 µs | 71.6 µs | **308 µs** | 1.52 ms | 6.96 ms | 37.1 ms |
-| pysimdjson | 1.34 µs | 1.47 µs | 1.72 µs | 2.53 µs | 3.5 µs | 5.54 µs | 8.28 µs | 16.9 µs | 34.3 µs | 67.2 µs | 139 µs | 578 µs | 2.58 ms | 11.7 ms | 60.1 ms |
-| rapidjson | 754 ns | 897 ns | 1.21 µs | 2.31 µs | 3.79 µs | 7.02 µs | 11.4 µs | 25.2 µs | 52.7 µs | 109 µs | 218 µs | 901 µs | 3.84 ms | 17 ms | 75.4 ms |
-| simplejson | 2.39 µs | 2.58 µs | 2.97 µs | 4.11 µs | 5.86 µs | 9.56 µs | 14.4 µs | 29.6 µs | 61.2 µs | 123 µs | 249 µs | 1 ms | 4.28 ms | 17.4 ms | 78.9 ms |
-| ssrjson | 147 ns | 194 ns | **263 ns** | **634 ns** | **1.03 µs** | **2.13 µs** | **3.4 µs** | **7.77 µs** | **16.5 µs** | **33.2 µs** | **67.7 µs** | 308 µs | 1.57 ms | 7.14 ms | 39.1 ms |
-| ujson | 353 ns | 472 ns | 670 ns | 1.4 µs | 2.41 µs | 4.81 µs | 7.51 µs | 16.8 µs | 36 µs | 71.3 µs | 148 µs | 634 µs | 2.75 ms | 12.5 ms | 63.1 ms |
-| yjson | **145 ns** | **185 ns** | 281 ns | 704 ns | 1.16 µs | 2.25 µs | 3.86 µs | 8.51 µs | 17.9 µs | 36.7 µs | 77.1 µs | 337 µs | 1.62 ms | 7.01 ms | 38.9 ms |
-| yyjson | 664 ns | 834 ns | 1.12 µs | 2.32 µs | 3.7 µs | 7.12 µs | 11.4 µs | 25 µs | 52.1 µs | 106 µs | 215 µs | 911 µs | 3.78 ms | 16.7 ms | 75.7 ms |
-| **esjson**: rank · vs `json` | 7/13 · 9.7× | 7/13 · 8.7× | 7/13 · 7.3× | 7/13 · 4.2× | 7/13 · 3.7× | 7/13 · 3.0× | 7/13 · 2.7× | 7/13 · 2.5× | 7/13 · 2.4× | 7/13 · 2.2× | 7/13 · 2.2× | 7/13 · 2.1× | 7/13 · 2.1× | 7/13 · 2.1× | **2/13 · 2.1×** |
+| **esjson** | 330 ns | 382 ns | 490 ns | 1.08 µs | 1.6 µs | 3.16 µs | 5.31 µs | 12.2 µs | 23.7 µs | 49.8 µs | 104 µs | 439 µs | 1.84 ms | 7.6 ms | 36 ms |
+| fastsimdjson | 243 ns | 282 ns | 371 ns | 699 ns | 1.19 µs | 2.29 µs | 3.9 µs | 8.65 µs | 17 µs | 34.1 µs | 72.2 µs | 325 µs | **1.42 ms** | **6.11 ms** | **25.3 ms** |
+| json | 2.87 µs | 3.04 µs | 3.45 µs | 4.62 µs | 6.08 µs | 9.55 µs | 14.5 µs | 29.7 µs | 56.9 µs | 115 µs | 229 µs | 928 µs | 3.97 ms | 16.2 ms | 75.7 ms |
+| msgspec | 175 ns | 221 ns | 334 ns | 813 ns | 1.29 µs | 2.51 µs | 4.4 µs | 9.93 µs | 20.8 µs | 42.7 µs | 90.9 µs | 390 µs | 1.78 ms | 7.43 ms | 38 ms |
+| orjson | 265 ns | 320 ns | 406 ns | 909 ns | 1.34 µs | 2.47 µs | 4.33 µs | 10.1 µs | 19.4 µs | 39.2 µs | 82.7 µs | 355 µs | 1.76 ms | 7.51 ms | 45.5 ms |
+| pyrjson | 192 ns | 237 ns | 341 ns | 767 ns | 1.16 µs | 2.13 µs | 3.78 µs | 8.54 µs | 17.1 µs | 34.6 µs | 71 µs | 303 µs | 1.56 ms | 6.89 ms | 36.6 ms |
+| pysimdjson | 1.37 µs | 1.53 µs | 1.77 µs | 2.58 µs | 3.43 µs | 5.53 µs | 8.48 µs | 18 µs | 33.9 µs | 67.7 µs | 136 µs | 572 µs | 2.57 ms | 11.7 ms | 60.5 ms |
+| rapidjson | 800 ns | 942 ns | 1.23 µs | 2.33 µs | 3.74 µs | 6.92 µs | 11.5 µs | 27 µs | 52.6 µs | 107 µs | 217 µs | 892 µs | 3.78 ms | 16.5 ms | 74.9 ms |
+| simplejson | 2.37 µs | 2.57 µs | 2.96 µs | 4.1 µs | 5.69 µs | 9.1 µs | 14.5 µs | 30.5 µs | 59.3 µs | 121 µs | 243 µs | 978 µs | 4.15 ms | 16.9 ms | 78.3 ms |
+| ssrjson | 150 ns | 196 ns | 273 ns | **658 ns** | **1.01 µs** | **2.12 µs** | **3.38 µs** | **8.04 µs** | **15.7 µs** | **32 µs** | **67.4 µs** | **299 µs** | 1.54 ms | 6.91 ms | 38.7 ms |
+| ujson | 381 ns | 490 ns | 694 ns | 1.49 µs | 2.38 µs | 4.66 µs | 7.61 µs | 17.3 µs | 34.8 µs | 71.4 µs | 148 µs | 622 µs | 2.72 ms | 12.2 ms | 63.3 ms |
+| yjson | **147 ns** | **187 ns** | **270 ns** | 715 ns | 1.13 µs | 2.2 µs | 3.87 µs | 8.66 µs | 18.2 µs | 36.2 µs | 76.6 µs | 323 µs | 1.59 ms | 6.83 ms | 37.7 ms |
+| yyjson | 686 ns | 897 ns | 1.14 µs | 2.38 µs | 3.63 µs | 6.98 µs | 11.7 µs | 26.3 µs | 51.5 µs | 104 µs | 214 µs | 890 µs | 3.68 ms | 16.4 ms | 75.9 ms |
+| **esjson**: rank · vs `json` | 7/13 · 8.7× | 7/13 · 7.9× | 7/13 · 7.0× | 7/13 · 4.3× | 7/13 · 3.8× | 7/13 · 3.0× | 7/13 · 2.7× | 7/13 · 2.4× | 7/13 · 2.4× | 7/13 · 2.3× | 7/13 · 2.2× | 7/13 · 2.1× | 7/13 · 2.2× | 7/13 · 2.1× | **2/13 · 2.1×** |
 
 **`dumps()` → `str`** — time per call by document size
 
 | library | 9 B | 21 B | 37 B | 105 B | 216 B | 472 B | 784 B | 2 KiB | 4 KiB | 8 KiB | 16 KiB | 64 KiB | 256 KiB | 1024 KiB | 4 MiB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **esjson** | 250 ns | 278 ns | 320 ns | 518 ns | 810 ns | 1.47 µs | 2.34 µs | 5.15 µs | 10.5 µs | 20.4 µs | 40 µs | 162 µs | 643 µs | 3.24 ms | 14 ms |
-| **esjson** (`ensure_ascii=False`) | 355 ns | 390 ns | 432 ns | 630 ns | 927 ns | 1.57 µs | 2.45 µs | 5.29 µs | 10.5 µs | 20.2 µs | 39.6 µs | 162 µs | 639 µs | 3.26 ms | 14.2 ms |
-| fastsimdjson | 285 ns | 320 ns | 374 ns | 611 ns | 886 ns | 1.58 µs | 2.55 µs | 5.46 µs | 11.2 µs | 21.9 µs | 43.8 µs | 174 µs | 706 µs | 2.9 ms | 12.4 ms |
-| json | 2.6 µs | 2.82 µs | 3.51 µs | 4.63 µs | 6.86 µs | 11.4 µs | 17.1 µs | 34.9 µs | 69.3 µs | 137 µs | 268 µs | 1.06 ms | 4.23 ms | 17 ms | 71 ms |
-| pyrjson | **138 ns** | **170 ns** | **205 ns** | **332 ns** | 527 ns | **781 ns** | 1.26 µs | **2.76 µs** | **5.5 µs** | **10.5 µs** | **20.6 µs** | 81.8 µs | 328 µs | 1.36 ms | **6.34 ms** |
-| rapidjson | 518 ns | 570 ns | 1.1 µs | 1.71 µs | 3.6 µs | 7.37 µs | 11.1 µs | 24.7 µs | 52.1 µs | 107 µs | 212 µs | 845 µs | 3.34 ms | 13.7 ms | 58.1 ms |
-| simplejson | 4.34 µs | 4.69 µs | 5.47 µs | 8.13 µs | 12.1 µs | 20.1 µs | 30.9 µs | 61.1 µs | 119 µs | 235 µs | 461 µs | 1.84 ms | 7.23 ms | 28.9 ms | 123 ms |
-| ssrjson | 215 ns | 233 ns | 269 ns | 373 ns | **503 ns** | 826 ns | **1.26 µs** | 2.77 µs | 5.59 µs | 10.8 µs | 20.7 µs | **81.7 µs** | **327 µs** | **1.35 ms** | 8.67 ms |
-| ujson | 524 ns | 617 ns | 814 ns | 1.34 µs | 2.27 µs | 4.35 µs | 7.09 µs | 16 µs | 34.6 µs | 67.9 µs | 137 µs | 538 µs | 2.16 ms | 10 ms | 36.5 ms |
-| yyjson | 1.31 µs | 1.43 µs | 1.71 µs | 2.37 µs | 3.28 µs | 5.49 µs | 8.15 µs | 16.7 µs | 33.1 µs | 63.9 µs | 125 µs | 502 µs | 2.06 ms | 11.1 ms | 46.9 ms |
-| **esjson**: rank · vs `json` | **3/9 · 10.4×** | **3/9 · 10.1×** | **3/9 · 11.0×** | **3/9 · 8.9×** | **3/9 · 8.5×** | **3/9 · 7.7×** | **3/9 · 7.3×** | **3/9 · 6.8×** | **3/9 · 6.6×** | **3/9 · 6.7×** | **3/9 · 6.7×** | **3/9 · 6.6×** | **3/9 · 6.6×** | 4/9 · 5.3× | 4/9 · 5.1× |
+| **esjson** | 207 ns | 220 ns | 301 ns | 408 ns | 632 ns | 1.11 µs | 1.77 µs | 4.31 µs | 7.19 µs | 13.5 µs | 25.9 µs | 102 µs | 403 µs | 1.65 ms | 7.49 ms |
+| **esjson** (`ensure_ascii=False`) | 254 ns | 275 ns | 333 ns | 454 ns | 679 ns | 1.15 µs | 1.84 µs | 4.35 µs | 7.24 µs | 13.6 µs | 26 µs | 102 µs | 404 µs | 1.66 ms | 7.67 ms |
+| fastsimdjson | 306 ns | 341 ns | 392 ns | 629 ns | 894 ns | 1.57 µs | 2.58 µs | 5.69 µs | 10.9 µs | 21.8 µs | 43.1 µs | 171 µs | 697 µs | 2.91 ms | 12.2 ms |
+| json | 2.6 µs | 2.79 µs | 3.49 µs | 4.53 µs | 6.65 µs | 11.2 µs | 17.2 µs | 35.6 µs | 67.2 µs | 136 µs | 265 µs | 1.05 ms | 4.19 ms | 17 ms | 70.4 ms |
+| pyrjson | **149 ns** | **174 ns** | **214 ns** | **317 ns** | 518 ns | **764 ns** | 1.28 µs | **2.84 µs** | **5.17 µs** | **10.2 µs** | **19.9 µs** | **79.3 µs** | **320 µs** | **1.33 ms** | **6.14 ms** |
+| rapidjson | 556 ns | 602 ns | 1.13 µs | 1.75 µs | 3.57 µs | 7.37 µs | 11.3 µs | 25.6 µs | 51.6 µs | 106 µs | 210 µs | 832 µs | 3.33 ms | 13.5 ms | 57.8 ms |
+| simplejson | 4.27 µs | 4.55 µs | 5.4 µs | 7.89 µs | 11.7 µs | 19.6 µs | 30.9 µs | 62.3 µs | 115 µs | 230 µs | 447 µs | 1.78 ms | 7.03 ms | 28.1 ms | 120 ms |
+| ssrjson | 220 ns | 234 ns | 274 ns | 359 ns | **495 ns** | 805 ns | **1.27 µs** | 2.87 µs | 5.43 µs | 10.7 µs | 20.8 µs | 81.2 µs | 325 µs | 1.34 ms | 8.61 ms |
+| ujson | 534 ns | 651 ns | 857 ns | 1.37 µs | 2.23 µs | 4.28 µs | 7.18 µs | 16.3 µs | 34.6 µs | 68.6 µs | 136 µs | 541 µs | 2.17 ms | 9.76 ms | 36.7 ms |
+| yyjson | 1.35 µs | 1.46 µs | 1.73 µs | 2.25 µs | 3.19 µs | 5.39 µs | 8.21 µs | 16.9 µs | 32.4 µs | 63.4 µs | 124 µs | 499 µs | 2.01 ms | 11.1 ms | 46.3 ms |
+| **esjson**: rank · vs `json` | **2/9 · 12.6×** | **2/9 · 12.7×** | **3/9 · 11.6×** | **3/9 · 11.1×** | **3/9 · 10.5×** | **3/9 · 10.2×** | **3/9 · 9.7×** | **3/9 · 8.3×** | **3/9 · 9.3×** | **3/9 · 10.1×** | **3/9 · 10.2×** | **3/9 · 10.3×** | **3/9 · 10.4×** | **3/9 · 10.3×** | **2/9 · 9.4×** |
 
 **serialize → `bytes`** — time per call by document size
 
 | library | 9 B | 21 B | 37 B | 105 B | 216 B | 472 B | 784 B | 2 KiB | 4 KiB | 8 KiB | 16 KiB | 64 KiB | 256 KiB | 1024 KiB | 4 MiB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **esjson** | 243 ns | 274 ns | 319 ns | 525 ns | 814 ns | 1.46 µs | 2.32 µs | 5.18 µs | 10.2 µs | 20.2 µs | 40.2 µs | 162 µs | 646 µs | 3.26 ms | 14.1 ms |
-| **esjson** (`ensure_ascii=False`) | 351 ns | 381 ns | 416 ns | 630 ns | 906 ns | 1.54 µs | 2.43 µs | 5.23 µs | 10.3 µs | 20 µs | 39.4 µs | 158 µs | 630 µs | 3.22 ms | 13.9 ms |
-| fastsimdjson | 260 ns | 288 ns | 336 ns | 454 ns | 703 ns | 1.2 µs | 1.79 µs | 3.4 µs | 6.26 µs | 12.2 µs | 24.1 µs | 94.3 µs | 374 µs | 1.54 ms | 6.97 ms |
-| json | 2.79 µs | 2.99 µs | 3.7 µs | 4.74 µs | 7.08 µs | 11.6 µs | 17.3 µs | 35 µs | 68.8 µs | 136 µs | 270 µs | 1.07 ms | 4.27 ms | 18.2 ms | 76.5 ms |
-| msgspec | **112 ns** | **134 ns** | 253 ns | 432 ns | 706 ns | 1.33 µs | 2.32 µs | 4.79 µs | 9.39 µs | 18.5 µs | 35.8 µs | 147 µs | 593 µs | 2.44 ms | 10.6 ms |
-| orjson | 166 ns | 180 ns | 225 ns | 344 ns | 537 ns | 1.13 µs | 1.56 µs | 3.68 µs | 7.22 µs | 14.3 µs | 27.8 µs | 110 µs | 446 µs | 1.86 ms | 8.23 ms |
-| pyrjson | 139 ns | 165 ns | 201 ns | 322 ns | 521 ns | 796 ns | 1.26 µs | 2.7 µs | 5.31 µs | 10.4 µs | 20.5 µs | 81.8 µs | 330 µs | 1.36 ms | 6.31 ms |
-| ssrjson | 202 ns | 217 ns | 252 ns | 349 ns | 477 ns | **764 ns** | **1.17 µs** | **2.58 µs** | **5.12 µs** | **10.2 µs** | **19.6 µs** | 77 µs | 307 µs | 1.29 ms | 8.4 ms |
-| yjson | 125 ns | 148 ns | **182 ns** | **276 ns** | **476 ns** | 829 ns | 1.21 µs | 2.64 µs | 5.17 µs | 10.4 µs | 19.6 µs | **76.5 µs** | **306 µs** | **1.28 ms** | **5.99 ms** |
-| **esjson** (`ensure_ascii=False`): rank · vs `json` | 7/8 · 8.0× | 7/8 · 7.8× | 7/8 · 8.9× | 7/8 · 7.5× | 7/8 · 7.8× | 7/8 · 7.5× | 7/8 · 7.1× | 7/8 · 6.7× | 7/8 · 6.7× | 7/8 · 6.8× | 7/8 · 6.9× | 7/8 · 6.7× | 7/8 · 6.8× | 7/8 · 5.7× | 7/8 · 5.5× |
+| **esjson** | 204 ns | 218 ns | 279 ns | 382 ns | 612 ns | 1.08 µs | 1.75 µs | 4.19 µs | 7.23 µs | 13.4 µs | 25.9 µs | 102 µs | 404 µs | 1.65 ms | 7.52 ms |
+| **esjson** (`ensure_ascii=False`) | 245 ns | 271 ns | 313 ns | 408 ns | 639 ns | 1.11 µs | 1.79 µs | 4.12 µs | 7.17 µs | 13.4 µs | 25.7 µs | 101 µs | 401 µs | 1.64 ms | 7.43 ms |
+| fastsimdjson | 267 ns | 292 ns | 342 ns | 432 ns | 665 ns | 1.19 µs | 1.86 µs | 3.46 µs | 6.28 µs | 12.3 µs | 23.9 µs | 93.2 µs | 367 µs | 1.52 ms | 6.91 ms |
+| json | 2.75 µs | 2.94 µs | 3.66 µs | 4.62 µs | 6.81 µs | 11.7 µs | 17.4 µs | 35.6 µs | 67.6 µs | 136 µs | 264 µs | 1.06 ms | 4.19 ms | 18 ms | 76.2 ms |
+| msgspec | **114 ns** | **135 ns** | 275 ns | 428 ns | 727 ns | 1.38 µs | 2.41 µs | 5.05 µs | 9.53 µs | 18.7 µs | 36.1 µs | 146 µs | 592 µs | 2.42 ms | 10.5 ms |
+| orjson | 175 ns | 194 ns | 243 ns | 335 ns | 537 ns | 1.13 µs | 1.6 µs | 3.69 µs | 7.05 µs | 14.3 µs | 27.2 µs | 109 µs | 441 µs | 1.83 ms | 8.19 ms |
+| pyrjson | 145 ns | 170 ns | 208 ns | 311 ns | 509 ns | 771 ns | 1.27 µs | 2.73 µs | 5.21 µs | 10.2 µs | 20 µs | 79.5 µs | 320 µs | 1.33 ms | 6.2 ms |
+| ssrjson | 225 ns | 241 ns | 272 ns | 342 ns | 488 ns | **770 ns** | **1.2 µs** | **2.62 µs** | 5.13 µs | 10.2 µs | 19.6 µs | **75 µs** | 306 µs | 1.27 ms | 8.33 ms |
+| yjson | 127 ns | 150 ns | **187 ns** | **259 ns** | **434 ns** | 792 ns | 1.21 µs | 2.65 µs | **5.05 µs** | **9.95 µs** | **19.2 µs** | 75.5 µs | **303 µs** | **1.26 ms** | **5.93 ms** |
+| **esjson** (`ensure_ascii=False`): rank · vs `json` | 6/8 · 11.2× | 6/8 · 10.8× | 6/8 · 11.7× | 5/8 · 11.3× | 5/8 · 10.7× | 4/8 · 10.6× | 5/8 · 9.7× | 6/8 · 8.7× | 6/8 · 9.4× | 5/8 · 10.2× | 5/8 · 10.3× | 5/8 · 10.4× | 5/8 · 10.5× | 5/8 · 11.0× | 4/8 · 10.3× |
 
-- **Decoding** ranks seventh of 13 at every size up to 1 MiB, at 2.1–2.6× of `json` from 472 B on and up to 6.5× (`str`) and 9.7× (`bytes`) for the smallest documents; ssrjson, yjson, msgspec, pyrjson, fastsimdjson and orjson need 0.46–0.96× its time (ssrjson and yjson under half of it for the smallest documents). The difference is largest for documents below 1 KiB (a fixed cost of about 150 ns per call more than ssrjson, plus more time per value), and from 256 KiB on it shrinks as allocation dominates: third at 4 MiB.
-- **Encoding to `str`** ranks third of 9 up to 256 KiB (6.6–11× of `json`), behind pyrjson (0.42–0.65× its time) and ssrjson (0.42–0.86×), and fourth from 1 MiB on, where fastsimdjson is faster (0.9×). With `ensure_ascii=False` (and any other keyword argument) small documents take about 100 ns more per call: the keyword arguments are read with more work than the call itself (planned).
-- **Encoding to `bytes`** ranks seventh of 8 at every size: from 2 KiB on yjson, ssrjson and pyrjson need 0.4–0.6× its time, fastsimdjson and orjson 0.5–0.7×, msgspec 0.76–0.94×; for the smallest documents msgspec, yjson and pyrjson about a third to half.
+- **Decoding** ranks seventh of 13 at every size up to 1 MiB (on the Xeon fifth to seventh), at 2.1–3.0× of `json` from 472 B on and up to 6.1× (`str`) and 8.7× (`bytes`) for the smallest documents; ssrjson, yjson, msgspec, pyrjson, fastsimdjson and orjson need 0.44–0.99× its time (ssrjson and yjson about half of it for the smallest documents). The difference is largest for documents below 1 KiB (a fixed cost of about 175 ns per call more than ssrjson, plus more time per value), and from 256 KiB on it shrinks as allocation dominates: second at 4 MiB. Documents of 16 to 64 B took 17–27 ns (4–9%) longer than in the run of 2026-12-20 (`c5e3864`), which is not esjson's code: compared directly (`bench/layouts.py`, 5 layouts each, Zen 2), `04b97fc` needs 1.4–4.5% fewer cycles and 1.3–2.5% fewer instructions for them.
+- **Encoding to `str`** ranks second or third of 9 at every size (8.3–12.7× of `json`; on the Xeon third), behind pyrjson (0.66–0.82× its time) and, from 64 B to 1 MiB, ssrjson (0.67–0.91×); fastsimdjson needs 1.3–1.8× its time. It takes 6–25% less time than in the run of 2026-12-20 up to 2 KiB and 31–49% less above.
+- **Encoding to `bytes`** ranks fourth to sixth of 8 (on the Xeon fifth to seventh; seventh at every size on 2026-12-20), at 8.7–11.7× of `json`: from 2 KiB to 1 MiB yjson, ssrjson and pyrjson need 0.64–0.81× its time, fastsimdjson 0.84–0.93×, orjson 0.90–1.11× and msgspec 1.2–1.5×; for the smallest documents (16 and 32 B) msgspec, yjson and pyrjson about half to 0.63×. With `ensure_ascii=False`, small documents take about 25–55 ns more per call than without a keyword argument.
 
 ### Reading the numbers
 
