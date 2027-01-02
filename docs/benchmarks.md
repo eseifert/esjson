@@ -120,11 +120,18 @@ The libraries can be measured on another machine of the same platform (copy the 
 
 ### Instruction counts in CI
 
-Every pull request is checked for added work: the CI job `instructions` builds the pull request and its base and runs [`bench/instructions.py`](../bench/instructions.py), which counts the instructions per call of the cases above under Valgrind's Cachegrind (cache simulation off) and fails if any case needs more than 2% more than the base. The counts are exact and repeat exactly (fixed hash seed, no `.pyc` files written; interpreter start-up and loading the dataset are subtracted by a run without calls), so they work on shared CI runners, where timing does not. Each version runs with its own Python package, so a pull request that changes the ABI between library and package can still be compared. What the counts cannot show are effects of caches, branch prediction and code placement; those need `bench/layouts.py` on real hardware. To run it locally:
+Every pull request is checked for added work: the CI job `instructions` builds the pull request and its base and runs [`bench/instructions.py`](../bench/instructions.py), which counts the instructions per call of the cases above under Valgrind's Cachegrind (cache simulation off) and fails if any case needs more than 2% more than the base. The counts repeat exactly (fixed hash seed, no `.pyc` files written; interpreter start-up and loading the dataset are subtracted by a run without calls), so they work on shared CI runners, where timing does not. Each version runs with its own Python package, so a pull request that changes the ABI between library and package can still be compared. What the counts cannot show are effects of caches, branch prediction and code placement; those need `bench/layouts.py` on real hardware. To run it locally:
 
 ```sh
 python bench/instructions.py base/libesjson.so target/release/libesjson.so --base-python base/python
 ```
+
+Two things besides the code change the counts, and the script keeps them out of the comparison:
+
+- **Addresses of the input.** The encoder's key cache is indexed by the address of the key object, so the number of collisions depends on where the keys lie: up to 5% for the same code (`twitter`, `citm_catalog`). Both versions get their input at the same addresses (paths of the same length, input made before esjson is imported), and the encoder's counts are averaged over four positions of the input in memory.
+- **Copies in glibc.** Large blocks are copied with `rep movsb`, which Valgrind counts as one instruction per byte. Whether the output buffer grows in place or is copied changed the count of `dumpb` on `canada` by up to 4%. The script sets `GLIBC_TUNABLES` so that glibc uses its vector loops.
+
+Two builds of the same commit in different directories now give the same counts in all ten cases; before, they differed by up to 2.5% in CI, and the job failed for a pull request that changed no code.
 
 A change that needs more instructions on purpose (a correctness fix, a check) fails the job; the reason belongs in the pull request.
 

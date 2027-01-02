@@ -171,10 +171,10 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
 
   instructions:
-    # Exact instruction counts (Cachegrind) of the pull request against its
-    # base: shows added work despite noisy shared runners. Timing effects
-    # (caches, code layout) are measured on real hardware instead
-    # (bench/layouts.py, docs/benchmarks.md).
+    # Instruction counts (Cachegrind) of the pull request against its base,
+    # with the input at the same addresses: shows added work despite noisy
+    # shared runners. Timing effects (caches, code layout) are measured on
+    # real hardware instead (bench/layouts.py, docs/benchmarks.md).
     name: Instruction counts against the base (Cachegrind)
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
