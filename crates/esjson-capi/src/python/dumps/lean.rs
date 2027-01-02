@@ -425,9 +425,10 @@ impl<'a> Encoder<'a> {
         // would only pay for it); without memory, the keys are written
         // without it (tried again 8 dicts later).
         if self.key_cache.is_none() {
-            self.dict_count = self.dict_count.wrapping_add(1);
-            if self.dict_count % 8 == 0 {
-                self.key_cache = KeyCache::new();
+            self.key_cache_in = self.key_cache_in.wrapping_sub(1);
+            if self.key_cache_in == 0 {
+                self.key_cache_in = KEY_CACHE_AFTER;
+                self.key_cache = KeyCache::new(self.dict_items);
             }
         }
         // The table is read once, and again after any step that may have
@@ -454,9 +455,9 @@ impl<'a> Encoder<'a> {
             // window is the output buffer's spare capacity, which nothing
             // used below (the key cache, the epoch) shares.
             let kw: &mut [u8; K] = unsafe { zeroed_window(self.out.as_mut_ptr().add(pos)) };
-            let short = match self.key_cache.as_ref() {
-                Some(c) if c.hit(k, self.lean_epoch) => Some(c.write(kw, &seps, first, k)),
-                _ => {
+            let short = match self.key_cache.as_ref().and_then(|c| c.find(k, self.lean_epoch)) {
+                Some(s) => Some(s.write(kw, &seps, first)),
+                None => {
                     // SAFETY: live object.
                     let short = if unsafe { type_of(a, k) } == a.str_type {
                         // SAFETY: exact str, kept alive by the dict; no
@@ -508,6 +509,7 @@ impl<'a> Encoder<'a> {
             }
             self.lean_release_key(idx);
         }
+        self.dict_items = self.dict_items.wrapping_add(it as u32);
         self.lean_room(pos, 1)?;
         self.lean_byte(pos, b'}');
         Ok(pos.wrapping_add(1))
@@ -588,10 +590,31 @@ unsafe fn zeroed_window<'w, const N: usize>(p: *mut u8) -> &'w mut [u8; N] {
 /// or made within an epoch (every step that may run Python code, and every
 /// release by the lean encoder, starts a new one), so an address of that
 /// epoch still names the same, unchanged (immutable) `str`.
+///
+/// A key has two possible slots, from different bits of its hash. If both
+/// are taken, they are replaced in turn: keys repeat in cycles (the members
+/// of one record after another), where replacing the older entry would evict
+/// each key just before its next use.
 pub(super) struct KeyCache {
     /// `KEY_SLOTS` slots.
     slots: Vec<KeySlot>,
+    /// Replace the second slot next (if both are taken).
+    second: bool,
+    /// Keys entered since the last check whether the cache pays for itself,
+    /// and `Encoder::dict_items` at that check.
+    entered: u32,
+    items: u32,
 }
+
+/// The cache is made at this dict of a call.
+pub(super) const KEY_CACHE_AFTER: u32 = 8;
+/// Each time `KEY_CHECK` keys were entered, the cache is dropped for
+/// `KEY_CACHE_PAUSE` dicts if the dicts finished meanwhile had fewer than
+/// `KEY_MIN_ITEMS` items (less than three keys found per key entered):
+/// entering a key costs about three times what finding one saves.
+const KEY_CHECK: u32 = 256;
+const KEY_MIN_ITEMS: u32 = 4 * KEY_CHECK;
+const KEY_CACHE_PAUSE: u32 = 1024;
 
 const KEY_SLOTS: usize = 128;
 
@@ -608,34 +631,59 @@ const KEY_TEXT: usize = 36;
 
 impl KeyCache {
     /// None if the memory cannot be had (then keys are written without it).
-    fn new() -> Option<KeyCache> {
+    fn new(items: u32) -> Option<KeyCache> {
         let mut slots = Vec::new();
         slots.try_reserve_exact(KEY_SLOTS).ok()?;
         slots.resize(KEY_SLOTS, KeySlot { key: 0, epoch: 0, len: 0, text: [0; KEY_TEXT] });
-        Some(KeyCache { slots })
+        Some(KeyCache { slots, second: false, entered: 0, items })
     }
 
+    /// The two slots of `k` (rarely the same one).
     #[inline(always)]
-    fn slot(k: Obj) -> usize {
-        addr_hash(k) as usize % KEY_SLOTS
+    fn slots_of(k: Obj) -> (usize, usize) {
+        let h = addr_hash(k) as usize;
+        (h % KEY_SLOTS, (h / KEY_SLOTS) % KEY_SLOTS)
     }
 
+    /// The entry of `k` made in `epoch`.
     #[inline(always)]
-    fn hit(&self, k: Obj, epoch: u64) -> bool {
-        let s = &self.slots[Self::slot(k)];
-        s.key == k as usize && s.epoch == epoch
+    fn find(&self, k: Obj, epoch: u64) -> Option<&KeySlot> {
+        let (i, j) = Self::slots_of(k);
+        let s = &self.slots[i];
+        if s.key == k as usize && s.epoch == epoch {
+            return Some(s);
+        }
+        let s = &self.slots[j];
+        if s.key == k as usize && s.epoch == epoch { Some(s) } else { None }
     }
 
-    /// Writes the cached key `k` (a hit) like `format_short_key`.
+    /// The slot for a new entry of `k`: one without an entry of `epoch`, or
+    /// the first and the second in turn.
     #[inline(always)]
-    fn write(&self, w: &mut [u8; escape::MAX_SHORT_KEY_LEN], seps: &escape::ShortSeps, first: bool, k: Obj) -> usize {
-        let s = &self.slots[Self::slot(k)];
+    fn slot_for(&mut self, k: Obj, epoch: u64) -> &mut KeySlot {
+        let (i, j) = Self::slots_of(k);
+        let n = if self.slots[i].epoch != epoch || self.slots[i].key == 0 {
+            i
+        } else if self.slots[j].epoch != epoch || self.slots[j].key == 0 {
+            j
+        } else {
+            self.second = !self.second;
+            if self.second { j } else { i }
+        };
+        &mut self.slots[n]
+    }
+}
+
+impl KeySlot {
+    /// Writes the cached key like `format_short_key`.
+    #[inline(always)]
+    fn write(&self, w: &mut [u8; escape::MAX_SHORT_KEY_LEN], seps: &escape::ShortSeps, first: bool) -> usize {
         let (sep, sep_len) = seps.item();
         w[..2].copy_from_slice(&sep);
         let p = if first { 0 } else { sep_len };
         let Some(dst) = w[p..].first_chunk_mut::<KEY_TEXT>() else { unreachable!() };
-        *dst = s.text;
-        p + usize::from(s.len)
+        *dst = self.text;
+        p + usize::from(self.len)
     }
 }
 
@@ -648,10 +696,20 @@ impl Encoder<'_> {
         let Some(c) = self.key_cache.as_mut() else { return };
         let skip = if first { 0 } else { seps.item().1 };
         let t = &text[skip..];
-        let s = &mut c.slots[KeyCache::slot(k)];
+        let s = c.slot_for(k, epoch);
         s.key = k as usize;
         s.epoch = epoch;
         s.len = t.len() as u8;
         s.text[..t.len()].copy_from_slice(t);
+        c.entered = c.entered.wrapping_add(1);
+        if c.entered == KEY_CHECK {
+            if self.dict_items.wrapping_sub(c.items) < KEY_MIN_ITEMS {
+                self.key_cache = None;
+                self.key_cache_in = KEY_CACHE_PAUSE;
+            } else {
+                c.entered = 0;
+                c.items = self.dict_items;
+            }
+        }
     }
 }

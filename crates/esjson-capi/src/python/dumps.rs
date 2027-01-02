@@ -134,7 +134,10 @@ struct Encoder<'a> {
     lean_filter: u64,
     /// Written keys (see `lean::KeyCache`), made from the 8th dict on.
     key_cache: Option<lean::KeyCache>,
-    dict_count: u32,
+    /// The cache is made at the dict that counts this down to 0.
+    key_cache_in: u32,
+    /// Items of the dicts finished by the lean encoder (wraps).
+    dict_items: u32,
 }
 
 /// The room function for the core's `try_` string writers: makes room for
@@ -1511,7 +1514,8 @@ pub(super) fn dumps_impl<'a>(
         lean_epoch: 0,
         lean_filter: 0,
         key_cache: None,
-        dict_count: 0,
+        key_cache_in: lean::KEY_CACHE_AFTER,
+        dict_items: 0,
     };
     // Start at a power of two: the writers reserve fixed-size windows (up to
     // 40 bytes), and growing an empty buffer to such an odd size first would
